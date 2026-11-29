@@ -910,7 +910,8 @@ class CodexLiveSession(LiveSession):
         elif method == "model/rerouted":
             self.emit({"kind": "system", "id": f"reroute-{uuid.uuid4().hex[:8]}", "subtype": "model", "text": f"Model rerouted: {short(params, 200)}"})
         elif method == "atrium/disconnected":
-            self.emit({"kind": "error", "id": f"err-{uuid.uuid4().hex[:8]}", "text": "Codex app-server exited." + (f" {self.client.stderr_tail[-1]}" if self.client.stderr_tail else "")})
+            why = params.get("reason") or "Codex app-server exited." + (f" {self.client.stderr_tail[-1]}" if self.client.stderr_tail else "")
+            self.emit({"kind": "error", "id": f"err-{uuid.uuid4().hex[:8]}", "text": why})
             self.harness.live_threads.discard(self.session_id)
             self._set_state("error")
 
@@ -1662,7 +1663,7 @@ class CodexHarness(Harness):
             elif method == "turn/completed" and not done.done():
                 done.set_result(p.get("turn") or {})
             elif method == "atrium/disconnected" and not done.done():
-                done.set_exception(RuntimeError("codex app-server exited"))
+                done.set_exception(RuntimeError(p.get("reason") or "codex app-server exited"))
 
         async def on_request(method: str, p: dict[str, Any]) -> Any:
             if "requestApproval" in method:
