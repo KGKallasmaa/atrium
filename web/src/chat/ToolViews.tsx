@@ -386,7 +386,7 @@ export function BoardToolRow({ tool, result }: { tool: ToolItem; result?: Result
   const view = () =>
     showOnBoard(
       short === "publish"
-        ? { card: inp.key || "main", sessions: lineage() }
+        ? { card: inp.key || "main", sessions: lineage(), at: tool.ts }
         : { todo: /\bTODO (t\d+)\b/.exec(result?.content ?? "")?.[1] ?? null, text: String(inp.text ?? "") },
     );
   return (

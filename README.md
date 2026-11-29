@@ -36,7 +36,9 @@ A project-centric workbench for coding agents — Claude Code, Codex, Antigravit
    * **Session agents** get a fixed system-prompt section plus the `board` tools
      (`status` / `publish` / `note` / `read` / `todo_add` / `todo_done`). Instead of ending
      with a long text answer they publish an **HTML result card** and keep a status line
-     (`working 60% — writing tests for token refresh`).
+     (`working 60% — writing tests for token refresh`). Each agent's cards share one place under
+     Results, the newest showing; ‹ › (or the list behind the count) goes back through the earlier
+     ones, those a card published again under its key replaced too.
    * **A TODO list** on the board: yours (add, check off and delete them on the board, or ask an
      agent to note one down), and what agents suggest as follow-up work, which you accept into
      your list or dismiss. Agents check off what they finish.

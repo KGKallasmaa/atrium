@@ -19,7 +19,8 @@ Board tools (namespace `board`):
 - `board.publish(title, html, key?)` — publish (or replace) a result card. This replaces the
   long final text answer you would normally write: when you finish a task, or reach a result
   worth showing, present it as a well-structured HTML fragment. Same `key` replaces the card
-  (default "main"); use other keys for separate artefacts (e.g. "plan", "benchmark").
+  (default "main"; the human can still page back to the earlier one); use other keys for
+  separate artefacts (e.g. "plan", "benchmark").
 - `board.note(text)` — append a one-line milestone to the project timeline.
 - `board.read()` — see what the other agents are doing, to avoid duplicate work and
   conflicting edits to the same files. It also lists the open TODOs with their ids.

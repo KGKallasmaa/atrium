@@ -20,6 +20,7 @@ STATUSES = ("working", "waiting", "blocked", "done", "idle")
 TIMELINE_MAX = 200
 TODO_DONE_MAX = 100  # done TODOs kept, the latest; open ones are all kept
 TODO_SUGGESTED_MAX = 50  # open suggestions an agent can't add to: the human has a backlog to go through first
+CARD_HISTORY_MAX = 20  # an agent's cards that one published again under their key replaced, the latest (‹ › on the board)
 
 
 def _empty() -> dict[str, Any]:
@@ -164,18 +165,29 @@ class BoardStore:
             return copy.deepcopy(a)
 
     def publish_card(self, sid: str, title: str, html: str, key: str = "main") -> None:
+        """A card under ``key``: one published there before goes to the agent's ``history`` (unless it is the same), where
+        the board still shows it, earlier in the agent's cards."""
+        key = key or "main"
+        title = title[:200]
         with self._lock:
             a = self._ensure(sid)
-            a["cards"][key or "main"] = {"title": title[:200], "html": html, "updated_at": time.time()}
+            was = a["cards"].get(key)
+            if was and (was.get("title"), was.get("html")) != (title, html):
+                history = [*a.get("history", []), {"key": key, **was}]
+                a["history"] = history[-CARD_HISTORY_MAX:]
+            a["cards"][key] = {"title": title, "html": html, "updated_at": time.time()}
             a["updated_at"] = time.time()
             self._commit("card", sid)
 
     def remove_card(self, sid: str, key: str) -> bool:
+        """The card under ``key``, and what it replaced."""
         with self._lock:
             a = self.state["agents"].get(sid)
             if not a or key not in a.get("cards", {}):
                 return False
             del a["cards"][key]
+            if a.get("history"):
+                a["history"] = [h for h in a["history"] if h.get("key") != key]
             self._commit("card", sid)
             return True
 

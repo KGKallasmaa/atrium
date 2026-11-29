@@ -172,9 +172,11 @@ WIDE_BOARD = """() => {
   const add = (sel, html) => document.querySelector(sel).insertAdjacentHTML("afterbegin", html);
   add(".agents", `<div class="tile"><div class="row"><span class="dot"></span><span class="name">${path}</span>
     <span class="pill">Working</span></div><div class="doing">Editing ${path}</div></div>`);
-  add(".results", `<article class="card"><header><span class="who">Agent</span><span class="title">${path}</span></header>
+  add(".results", `<section class="slot"><div class="slot-bar"><span class="who">${path}</span><span class="pager"><button>‹</button>
+    <span class="pager-pos"><span class="pager-n">20 / 21</span><select><option>${path}</option></select></span><button>›</button></span></div>
+    <article class="card"><header><span class="title">${path}</span><span class="when">3d ago</span></header>
     <div class="card-body"><pre>${"git -C /data/codes/atrium push origin main && ".repeat(3)}</pre>
-    <table><tr><th>File</th><th>Change</th></tr><tr><td><code>${path}</code></td><td>+12 -3</td></tr></table><p>${path}</p></div></article>`);
+    <table><tr><th>File</th><th>Change</th></tr><tr><td><code>${path}</code></td><td>+12 -3</td></tr></table><p>${path}</p></div></article></section>`);
   add(".timeline", `<li><span class="who">${path}</span> wrote it</li>`);
   return [document.documentElement.scrollWidth, document.documentElement.clientWidth];
 }"""
