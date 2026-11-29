@@ -23,8 +23,9 @@ export interface FileTarget {
 
 /** Where "View on board" in the chat goes: card `card` of the first of `sessions` that has one (the agent, then the
  *  one it was forked from…), of a key published again the version published nearest `at` (epoch seconds; the newest
- *  without), or a TODO, by its id when known, else by its text. */
-export type BoardTarget = { card: string; sessions: string[]; at?: number } | { todo: string | null; text: string };
+ *  without), or with `nth` (a call with no time of its own) the key's nth published between `at` and `until`. Or a
+ *  TODO, by its id when known, else by its text. */
+export type BoardTarget = { card: string; sessions: string[]; at?: number; nth?: number; until?: number } | { todo: string | null; text: string };
 
 /** The fork dialog: fork session `sid` from the latest point (`at` null), before a user message or after one of
  *  the agent's steps (`at.after`). */

@@ -79,18 +79,18 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 /* Results: one place per agent (.slot), its cards in the order they came, the newest showing. Its bar (the agent, ‹ ›,
    the count over a list of them all) stays in view down a long card: clip, not hidden, which would make the slot a
    scroll box for the bar to stick in */
-.slot{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:clip}
-.slot-bar{--row:26px;position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:5px 8px 5px 18px;border-bottom:1px solid var(--line);background:var(--bg2)}
-.slot-bar .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px;line-height:var(--row);cursor:pointer}
-.pager{display:flex;align-items:center;flex:none;margin-left:auto}
-.pager button{position:relative;width:var(--row);height:var(--row);display:grid;place-items:center;padding:0;border:0;border-radius:7px;background:none;color:var(--muted);cursor:pointer}
-.pager button:disabled{opacity:.35;cursor:default}
-.pager-pos{position:relative;display:grid;place-items:center;height:var(--row);min-width:4.6em;padding:0 6px;border-radius:7px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pager select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px} /* 16px: iOS zooms into a smaller field */
-.pager-pos:has(select:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
-@media (hover:hover){.pager button:not(:disabled):hover,.pager-pos:hover{background:var(--line);color:var(--text)}}
+.results>.slot{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:clip}
+.results>.slot>.slot-bar{--row:26px;position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:5px 8px 5px 18px;border-bottom:1px solid var(--line);background:var(--bg2)}
+.results>.slot>.slot-bar .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px;line-height:var(--row);cursor:pointer}
+.results>.slot>.slot-bar .pager{display:flex;align-items:center;flex:none;margin-left:auto}
+.results>.slot>.slot-bar .pager button{position:relative;width:var(--row);height:var(--row);display:grid;place-items:center;padding:0;border:0;border-radius:7px;background:none;color:var(--muted);cursor:pointer}
+.results>.slot>.slot-bar .pager button:disabled{opacity:.35;cursor:default}
+.results>.slot>.slot-bar .pager-pos{position:relative;display:grid;place-items:center;height:var(--row);min-width:4.6em;padding:0 6px;border-radius:7px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.results>.slot>.slot-bar .pager select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px} /* 16px: iOS zooms into a smaller field */
+.results>.slot>.slot-bar .pager-pos:has(select:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+@media (hover:hover){.results>.slot>.slot-bar .pager button:not(:disabled):hover,.results>.slot>.slot-bar .pager-pos:hover{background:var(--line);color:var(--text)}}
 /* a newer card came while an earlier one is showing */
-.slot.fresh .pager [data-nav="1"]::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.results>.slot.fresh>.slot-bar [data-nav="1"]::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .card>header{display:flex;align-items:baseline;gap:10px;padding:14px 20px 0}
 .card>header .title{font:500 16px/1.35 var(--serif);flex:1;min-width:0}
 .card>header .when{color:var(--faint);font-size:11.5px;white-space:nowrap}
@@ -100,7 +100,7 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .card-body h1{font-size:21px}.card-body h2{font-size:18px}.card-body h3{font-size:15.5px}.card-body h4{font-size:14px}
 /* "View on board" in Atrium's chat: the card or TODO it points at lights up for a moment */
 @keyframes board-flash{0%,55%{box-shadow:0 0 0 2px var(--accent)}100%{box-shadow:0 0 0 2px transparent}}
-:is(.slot,.todo).flash{animation:board-flash 2.4s ease-out}
+.results>.slot.flash,.todo.flash{animation:board-flash 2.4s ease-out}
 .timeline{list-style:none;margin:0;padding:0;border-left:2px solid var(--line);margin-left:6px}
 .timeline li{position:relative;padding:4px 0 10px 18px;font-size:13px;color:var(--text2)}
 .timeline li::before{content:"";position:absolute;left:-6px;top:10px;width:10px;height:10px;border-radius:50%;background:var(--panel);border:2px solid var(--line2)}
@@ -169,7 +169,7 @@ html:not(.embedded) :is(.todo-add,.todo-acts,.todo-auto){display:none}
 html:not(.embedded) .todo-box{pointer-events:none}
 /* a mouse brings the delete button with it; a finger has it showing */
 @media (hover:hover){.todos:not(.sug) .todo-acts{opacity:0}.todo:hover .todo-acts,.todo:focus-within .todo-acts{opacity:1}}
-@media (pointer:coarse){.todo button{width:30px;height:30px}.todo-add button{width:36px}.todo-add input{min-height:34px}.todo-auto{min-height:30px}.slot-bar{--row:30px}}
+@media (pointer:coarse){.todo button{width:30px;height:30px}.todo-add button{width:36px}.todo-add input{min-height:34px}.todo-auto{min-height:30px}.results>.slot>.slot-bar{--row:30px}}
 /* ---- design system for agent-authored cards ---- */
 table{border-collapse:collapse;width:100%;font-size:13px;margin:.6em 0}
 th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
@@ -213,7 +213,7 @@ h2{font-size:15px;margin:22px 0 10px}
 .agents{grid-template-columns:minmax(0,1fr);gap:10px} /* 0: a long name ellipsizes, not widens every tile past the screen */
 .tile{padding:10px 12px;gap:6px}
 .tile .name{font-size:13px}.tile .doing{font-size:12px}.tile .summary{font-size:11.5px}
-.slot-bar{padding:4px 4px 4px 12px}.slot-bar .who{font-size:12px}
+.results>.slot>.slot-bar{padding:4px 4px 4px 12px}.results>.slot>.slot-bar .who{font-size:12px}
 .card>header{padding:10px 14px 0}.card>header .title{font-size:14px}
 .card-body{padding:8px 14px 12px}
 .card-body h1{font-size:17px}.card-body h2{font-size:15px}.card-body h3{font-size:13.5px}.card-body h4{font-size:12.5px}
@@ -256,6 +256,11 @@ JS = r"""
   // behind the count bring in another from its <template>. One picked there stays when the board comes again, and a dot
   // on › then says that a newer one came
   var picked = {};
+  function slots(){ return [].slice.call(document.querySelectorAll('.c-results > .results > .slot')); }  // not what is in a card
+  function own(el){  // a control on a slot's bar, not one an agent drew in its card: that slot
+    var bar = el && el.closest('.slot-bar'), slot = bar && bar.parentElement;
+    return slot && slots().indexOf(slot) >= 0 ? slot : null;
+  }
   function shown(slot){ return [].slice.call(slot.children).filter(function(c){ return c.classList.contains('card'); })[0]; }
   function vers(slot){
     var kept = [].slice.call(slot.children).filter(function(c){ return c.tagName === 'TEMPLATE'; });
@@ -264,7 +269,7 @@ JS = r"""
   function vid(el){ return el.getAttribute('data-key') + '@' + el.getAttribute('data-at'); }
   function index(slot){ return vers(slot).map(vid).indexOf(vid(shown(slot))); }
   function show(slot, i){
-    var vs = vers(slot), n = vs.length, cur = shown(slot), sid = slot.getAttribute('data-slot'), pager = slot.querySelector('.pager');
+    var vs = vers(slot), n = vs.length, cur = shown(slot), sid = slot.getAttribute('data-slot'), pager = slot.querySelector(':scope > .slot-bar .pager');
     if(!pager || !vs[i]) return;
     if(vid(cur) !== vid(vs[i])){ cur.replaceWith(vs[i].content.firstElementChild.cloneNode(true)); tick(); }
     pager.querySelector('[data-nav="-1"]').disabled = i === 0;
@@ -281,7 +286,7 @@ JS = r"""
     if(top < 0) window.scrollBy(0, top - 8);
   }
   function repick(){
-    document.querySelectorAll('.slot').forEach(function(slot){
+    slots().forEach(function(slot){
       var sid = slot.getAttribute('data-slot'), p = picked[sid], vs = vers(slot), i = p ? vs.map(vid).indexOf(p.v) : -1;
       if(!p) return;
       if(i < 0){ delete picked[sid]; return; }  // gone: the newest shows
@@ -290,8 +295,8 @@ JS = r"""
     });
   }
   document.addEventListener('change', function(e){
-    var sel = e.target.closest && e.target.closest('.pager select');
-    if(sel) go(sel.closest('.slot'), sel.selectedIndex);
+    var sel = e.target.closest && e.target.closest('.pager select'), slot = own(sel);
+    if(slot) go(slot, sel.selectedIndex);
   });
   // the TODO list is changed by the host (Atrium), which holds the login; the board it pushes back shows the result
   function todo(msg){ msg.type = 'atrium:todo'; window.parent.postMessage(msg, '*'); }
@@ -303,16 +308,15 @@ JS = r"""
   document.addEventListener('keydown', function(e){
     if(e.target.id === 'todo-input' && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229){ e.preventDefault(); addTodo(); }
     // ← → on a card's ‹ ›, as on them
-    var nav = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) && e.target.closest && e.target.closest('.pager button');
-    if(nav){
-      var slot = nav.closest('.slot');
+    var nav = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) && e.target.closest && e.target.closest('.pager button'), slot = own(nav);
+    if(slot){
       e.preventDefault(); go(slot, index(slot) + (e.key === 'ArrowLeft' ? -1 : 1));
-      if(nav.disabled) slot.querySelector('.pager button:not(:disabled)').focus();  // at an end: the other one, for the way back
+      if(nav.disabled) slot.querySelector(':scope > .slot-bar .pager button:not(:disabled)').focus();  // at an end: the other one, for the way back
     }
   });
   document.addEventListener('click', function(e){
-    var nav = e.target.closest('.pager button');
-    if(nav){ var slot = nav.closest('.slot'); go(slot, index(slot) + +nav.getAttribute('data-nav')); return; }
+    var nav = e.target.closest('.pager button'), mine = own(nav);
+    if(mine){ go(mine, index(mine) + +nav.getAttribute('data-nav')); return; }
     var act = e.target.closest('[data-act]');
     if(act && embedded){
       var a = act.getAttribute('data-act'), li = act.closest('[data-todo]');
@@ -331,16 +335,24 @@ JS = r"""
   function words(s){ return String(s || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase(); }
   function focusOn(f){
     var el = null, best = null;
-    if(f.card){  // at: when the chat's call was made, a moment before its card: the key's version nearest it, of those
-      // not published well before it (one published again unchanged has the later time); without at, or with none of
-      // those, the newest of the first of the sessions that has the key
+    if(f.card){
+      // at: when the chat's call was made, a moment before its card: the key's version nearest it, of those not
+      // published well before it (one published again unchanged has the later time). With nth (a Codex turn read back
+      // has times at its ends alone), at and until are the times round the call, which was the key's nth publish after
+      // at: the first of the sessions with versions in between has it. Without at, or with no such version, the newest
+      // of the first of the sessions that has the key
+      var near = null;
       (f.sessions || []).forEach(function(sid, rank){
-        var slot = [].slice.call(document.querySelectorAll('.slot')).filter(function(s){ return s.getAttribute('data-slot') === sid; })[0];
+        var slot = slots().filter(function(s){ return s.getAttribute('data-slot') === sid; })[0], within = [];
         (slot ? vers(slot) : []).forEach(function(v, i){
-          var since = v.getAttribute('data-at') - (f.at || Infinity), off = since >= -5 ? Math.abs(since) : 1e12 + rank * 1e6 - i;
-          if(v.getAttribute('data-key') === f.card && (!best || off < best.off)) best = {slot: slot, i: i, off: off};
+          if(v.getAttribute('data-key') !== f.card) return;
+          var t = +v.getAttribute('data-at'), d = t - (f.at || Infinity), off = f.nth == null && d >= -5 ? Math.abs(d) : 1e12 + rank * 1e6 - i;
+          if(f.nth != null && d >= 0 && !(t > f.until + 2)) within.push({slot: slot, i: i});
+          if(!best || off < best.off) best = {slot: slot, i: i, off: off};
         });
+        if(!near && within.length) near = within[Math.min(f.nth, within.length - 1)];
       });
+      best = near || best;
       if(best){ show(best.slot, best.i); el = best.slot; }
     } else {
       var todos = [].slice.call(document.querySelectorAll('[data-todo]')), text = words(f.text).slice(0, 300);

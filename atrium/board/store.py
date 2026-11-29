@@ -21,6 +21,7 @@ TIMELINE_MAX = 200
 TODO_DONE_MAX = 100  # done TODOs kept, the latest; open ones are all kept
 TODO_SUGGESTED_MAX = 50  # open suggestions an agent can't add to: the human has a backlog to go through first
 CARD_HISTORY_MAX = 20  # an agent's cards that one published again under their key replaced, the latest (‹ › on the board)
+CARD_HISTORY_SIZE = 100_000  # … and of their HTML no more than this (characters), the oldest going first
 
 
 def _empty() -> dict[str, Any]:
@@ -157,6 +158,8 @@ class BoardStore:
                 a["summary"] = summary[:1200]
             if stats is not None:
                 a["stats"] = {**a.get("stats", {}), **stats}
+                if stats.get("archived"):  # off the board: what its cards replaced would only weigh on every write of it
+                    a.pop("history", None)
             if any(v is not None for v in (status, progress, doing, summary)):
                 a["updated_at"] = time.time()
                 a["source"] = source
@@ -166,15 +169,17 @@ class BoardStore:
 
     def publish_card(self, sid: str, title: str, html: str, key: str = "main") -> None:
         """A card under ``key``: one published there before goes to the agent's ``history`` (unless it is the same), where
-        the board still shows it, earlier in the agent's cards."""
+        the board still shows it, earlier in the agent's cards; archiving the agent drops it."""
         key = key or "main"
         title = title[:200]
         with self._lock:
             a = self._ensure(sid)
             was = a["cards"].get(key)
-            if was and (was.get("title"), was.get("html")) != (title, html):
-                history = [*a.get("history", []), {"key": key, **was}]
-                a["history"] = history[-CARD_HISTORY_MAX:]
+            if was and (was.get("title"), was.get("html")) != (title, html) and not (a.get("stats") or {}).get("archived"):
+                history = [*a.get("history", []), {"key": key, **was}][-CARD_HISTORY_MAX:]
+                while len(history) > 1 and sum(len(h.get("html") or "") for h in history) > CARD_HISTORY_SIZE:
+                    history.pop(0)
+                a["history"] = history
             a["cards"][key] = {"title": title, "html": html, "updated_at": time.time()}
             a["updated_at"] = time.time()
             self._commit("card", sid)

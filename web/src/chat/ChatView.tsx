@@ -9,7 +9,7 @@ import { Markdown, Spinner, StreamingMarkdown, useDay } from "../components/ui";
 import { useOpenCompaction } from "../components/Compactions";
 import { HarnessHandoff } from "../components/HarnessHandoff";
 import { FileLinks } from "../components/FileLinks";
-import { BoardToolRow, PermissionCard, ToolRow, isBoardTool, useOpenSubagent } from "./ToolViews";
+import { BoardToolRow, PermissionCard, PublishTime, ToolRow, isBoardTool, publishTimes, useOpenSubagent } from "./ToolViews";
 import { ReviewToolBlock, isReviewTool } from "./ReviewCards";
 import {
   AttachButton, AttachmentTray, ContextRing, EffortPicker, HarnessChip, HarnessPicker, MessageAttachments, ModelChip, NewWorktreeFields, PendingUpload, PermissionPicker,
@@ -31,17 +31,18 @@ type SystemItem = Extract<Item, { kind: "system" }>;
 
 export type Block =
   | { type: "tools"; key: string; tools: ToolItem[] }
-  | { type: "board"; key: string; tool: ToolItem }
+  | { type: "board"; key: string; tool: ToolItem; when?: PublishTime }
   | { type: "review"; key: string; tool: ToolItem; latest: boolean } // latest: the last report of its round
   | { type: "item"; key: string; item: Item };
 
 export function toBlocks(items: Item[]): Block[] {
   const out: Block[] = [];
+  const times = publishTimes(items);
   for (const it of items) {
     if ("parent" in it && it.parent) continue; // a subagent's own steps: shown in its view, not the parent's
     if (it.kind === "tool") {
       if (isBoardTool(it.name)) {
-        out.push({ type: "board", key: it.id, tool: it });
+        out.push({ type: "board", key: it.id, tool: it, when: times.get(it.id) });
         continue;
       }
       if (isReviewTool(it.name)) {
@@ -277,8 +278,10 @@ function sameBlock(p: BlockProps, n: BlockProps): boolean {
       if (b.tools.some((t, i) => t !== prev[i] || p.results[t.id] !== n.results[t.id] || !sameStep(t.id))) return false;
       return p.running === n.running || b.tools.every((t) => n.results[t.id]); // a call still waiting spins while the turn runs
     }
-    case "board":
-      return (a as typeof b).tool === b.tool && p.results[b.tool.id] === n.results[b.tool.id];
+    case "board": {
+      const was = (a as typeof b).when, now = b.when;
+      return (a as typeof b).tool === b.tool && p.results[b.tool.id] === n.results[b.tool.id] && was?.at === now?.at && was?.nth === now?.nth && was?.until === now?.until;
+    }
     case "review":
       return (a as typeof b).tool === b.tool && (a as typeof b).latest === b.latest && p.results[b.tool.id] === n.results[b.tool.id];
     case "item": {
@@ -308,7 +311,7 @@ const BlockView = memo(function BlockView({ b, results, running, cwd, shown, onT
         <MsgTime ts={b.tools[0].ts} />
       </div>
     );
-  if (b.type === "board") return <BoardToolRow tool={b.tool} result={results[b.tool.id]} />;
+  if (b.type === "board") return <BoardToolRow tool={b.tool} result={results[b.tool.id]} when={b.when} />;
   if (b.type === "review") return <ReviewToolBlock tool={b.tool} result={results[b.tool.id]} latest={b.latest} />;
   const it = b.item;
   switch (it.kind) {

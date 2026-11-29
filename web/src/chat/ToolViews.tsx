@@ -130,6 +130,8 @@ function PatchView({ changes, cwd }: { changes: PatchChange[]; cwd: string }) {
 }
 
 export const isBoardTool = (name: string) => name.startsWith("mcp__board__") || name.startsWith("mcp__atrium_board__");
+/** mcp__board__status (current) or mcp__atrium_board__board_status (older transcripts): status */
+const boardToolName = (name: string) => name.replace(/^mcp__(atrium_)?board__(board_)?/, "");
 
 export function diffStats(before: string, after: string): [number, number] {
   let a = 0, r = 0;
@@ -370,11 +372,37 @@ function lineage(): string[] {
   return out;
 }
 
-export function BoardToolRow({ tool, result }: { tool: ToolItem; result?: ResultItem }) {
+/** When a board publish with no time of its own was made (a Codex turn read back has times at its ends only): after the
+ *  last time before it (`at`), as the `nth` publish of its key since, before the next time after it (`until`). */
+export type PublishTime = { at: number; nth: number; until?: number };
+
+export function publishTimes(items: Item[]): Map<string, PublishTime> {
+  const out = new Map<string, PublishTime>();
+  let at: number | undefined;
+  let seen = new Map<string, number>(); // publishes of each key since `at`
+  let open: PublishTime[] = []; // those waiting for their `until`
+  for (const it of items) {
+    if ("parent" in it && it.parent) continue;
+    if (it.ts) {
+      for (const p of open) p.until = it.ts;
+      [at, seen, open] = [it.ts, new Map(), []];
+    }
+    if (it.kind !== "tool" || !isBoardTool(it.name) || boardToolName(it.name) !== "publish") continue;
+    const key = String(it.input?.key || "main");
+    if (!it.ts && at !== undefined) {
+      const p: PublishTime = { at, nth: seen.get(key) ?? 0 };
+      out.set(it.id, p);
+      open.push(p);
+    }
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return out;
+}
+
+export function BoardToolRow({ tool, result, when }: { tool: ToolItem; result?: ResultItem; when?: PublishTime }) {
   const showOnBoard = useApp((s) => s.showOnBoard);
   const inp = tool.input || {};
-  // mcp__board__status (current) or mcp__atrium_board__board_status (older transcripts)
-  const short = tool.name.replace(/^mcp__(atrium_)?board__(board_)?/, "");
+  const short = boardToolName(tool.name);
   let text = "";
   if (short === "status") text = `Status → ${inp.status} · ${inp.progress ?? 0}% · ${inp.doing ?? ""}`;
   else if (short === "publish") text = `Published card “${inp.title}”`;
@@ -386,7 +414,7 @@ export function BoardToolRow({ tool, result }: { tool: ToolItem; result?: Result
   const view = () =>
     showOnBoard(
       short === "publish"
-        ? { card: inp.key || "main", sessions: lineage(), at: tool.ts }
+        ? { card: inp.key || "main", sessions: lineage(), ...(tool.ts ? { at: tool.ts } : when) }
         : { todo: /\bTODO (t\d+)\b/.exec(result?.content ?? "")?.[1] ?? null, text: String(inp.text ?? "") },
     );
   return (
