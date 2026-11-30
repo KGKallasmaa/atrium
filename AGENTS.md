@@ -94,7 +94,8 @@ its own narrow-width rules in `atrium/board/template.py`. Agents write what is i
 write may make it wider than its frame, which a finger then drags sideways: a code block, a table or
 an image scrolls inside its card, a path with nowhere to break breaks at the edge, and a grid column
 that holds their content is `minmax(0, 1fr)` (a `1fr` one is never narrower than what it holds).
-`duo-check.py` adds content that wide to the board and reports one that scrolls sideways.
+`duo-check.py` adds content that wide to the board's home and to an agent's page (the board has one per agent, opened
+from its tile), and reports one that scrolls sideways.
 
 What to get right in a new component:
 

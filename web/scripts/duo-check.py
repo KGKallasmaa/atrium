@@ -166,19 +166,31 @@ AUDIT = """([MIN_TAP, inset]) => {
 
 # The board is a page of its own (an iframe, atrium/board/template.py) and agents write what is in it: none of that may
 # make it wider than its frame, which a finger then drags sideways. A scratch board seldom holds anything wide, so the
-# check adds a tile, a result card and a timeline entry as wide as agents' get, then measures the board's page.
+# check adds a tile and a timeline entry as wide as agents' get to its home, and an agent's page with a result card as
+# wide, then measures the board's page on each.
 WIDE_BOARD = """() => {
   const path = "/data/codes/atrium/.atrium/worktrees/fix-duo_font/no_tools_gpt55_1001_2131_oupai/atrium/board/template.py";
-  const add = (sel, html) => document.querySelector(sel).insertAdjacentHTML("afterbegin", html);
-  add(".agents", `<div class="tile"><div class="row"><span class="dot"></span><span class="name">${path}</span>
-    <span class="pill">Working</span></div><div class="doing">Editing ${path}</div></div>`);
-  add(".results", `<section class="slot"><div class="slot-bar"><span class="who">${path}</span><span class="pager"><button>‹</button>
-    <span class="pager-pos"><span class="pager-n">20 / 21</span><select><option>${path}</option></select></span><button>›</button></span></div>
+  const add = (sel, html, where) => document.querySelector(sel).insertAdjacentHTML(where || "afterbegin", html);
+  add(".agents", `<div class="tile" data-agent="wide-check"><div class="row"><span class="dot"></span><span class="name">${path}</span>
+    <span class="pill">Working</span></div><div class="doing">Editing ${path}</div><div class="latest"><span class="t">${path}</span>
+    <span class="n">21 cards</span></div><div class="foot"><span>⎇ ${path}</span></div></div>`);
+  add(".timeline", `<li><span class="who">${path}</span> wrote it</li>`);
+  const home = [document.documentElement.scrollWidth, document.documentElement.clientWidth];
+  add('[data-region="pages"]', `<template data-agent="wide-check"><section class="agent-page"><div class="page-bar" data-part="bar">
+    <button class="back" data-go="home">‹<span class="lbl">Board</span></button><span class="pick"><span class="name">${path}</span>
+    <select><option>${path}</option></select></span><span class="pager"><button data-nav="-1">‹</button><span class="pager-pos">
+    <span class="pager-n">20 / 21</span><select><option>${path}</option></select></span><button data-nav="1">›</button></span></div>
+    <header class="agent-head" data-part="head"><div class="row"><span class="dot"></span><h1 class="name">${path}</h1><span class="pill">Working</span></div>
+    <div class="doing">Editing ${path}</div><div class="summary">${path}</div><div class="foot"><span>⎇ ${path}</span>
+    <button class="open-chat">Open chat</button></div></header><div class="slot" data-part="results">
     <article class="card"><header><span class="title">${path}</span><span class="when">3d ago</span></header>
     <div class="card-body"><pre>${"git -C /data/codes/atrium push origin main && ".repeat(3)}</pre>
-    <table><tr><th>File</th><th>Change</th></tr><tr><td><code>${path}</code></td><td>+12 -3</td></tr></table><p>${path}</p></div></article></section>`);
-  add(".timeline", `<li><span class="who">${path}</span> wrote it</li>`);
-  return [document.documentElement.scrollWidth, document.documentElement.clientWidth];
+    <table><tr><th>File</th><th>Change</th></tr><tr><td><code>${path}</code></td><td>+12 -3</td></tr></table><p>${path}</p></div></article></div>
+    <ul class="timeline" data-part="timeline"><li>${path}</li></ul></section></template>`, "beforeend");
+  document.querySelector('.tile[data-agent="wide-check"]').click();
+  const page = [document.documentElement.scrollWidth, document.documentElement.clientWidth];
+  document.querySelector('.agent-view [data-go="home"]').click();
+  return [home, page];
 }"""
 
 
@@ -280,9 +292,9 @@ async def main() -> int:
                     if not board:
                         findings.append(f"{pose:16} {'board':9} {'no board':26} the Board panel shows no board.html frame")
                     else:
-                        sw, cw = await board.evaluate(WIDE_BOARD)
-                        if sw > cw + 1:
-                            findings.append(f"{pose:16} {'board':9} {'the board scrolls sideways':26} {sw}px of content in its {cw}px frame")
+                        for view, (sw, cw) in zip(("home", "an agent's page"), await board.evaluate(WIDE_BOARD)):
+                            if sw > cw + 1:
+                                findings.append(f"{pose:16} {'board':9} {'the board scrolls sideways':26} {sw}px of content in its {cw}px frame ({view})")
                 if tab == "Files":  # a file full screen: the tree comes along to switch files from, and folds away
                     file = page.locator(".tree .tree-row").filter(has_not=page.locator(".chev svg"))
                     if await file.count():

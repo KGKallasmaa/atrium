@@ -60,7 +60,7 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .tile .doing{color:var(--text2);font-size:13.5px;min-height:20px}
 .tile .summary{color:var(--muted);font-size:12.5px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .tile .foot{display:flex;gap:10px;flex-wrap:wrap;color:var(--faint);font-size:11.5px;margin-top:2px}
-.tile .foot span{white-space:nowrap}
+.tile .foot span{overflow-wrap:anywhere} /* not nowrap: a long branch would run out of the tile and widen a phone's board */
 .dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
 .st-working .dot{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
 .st-waiting .dot{background:var(--warn);box-shadow:0 0 0 3px var(--warn-bg)}
@@ -75,22 +75,44 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .progress{height:5px;background:var(--bg2);border-radius:99px;overflow:hidden;border:1px solid var(--line)}
 .progress>span{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .4s}
 .st-done .progress>span{background:var(--ok)}
-.results{display:flex;flex-direction:column;gap:16px}
-/* Results: one place per agent (.slot), its cards in the order they came, the newest showing. Its bar (the agent, ‹ ›,
-   the count over a list of them all) stays in view down a long card: clip, not hidden, which would make the slot a
-   scroll box for the bar to stick in */
-.results>.slot{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:clip}
-.results>.slot>.slot-bar{--row:26px;position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:5px 8px 5px 18px;border-bottom:1px solid var(--line);background:var(--bg2)}
-.results>.slot>.slot-bar .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px;line-height:var(--row);cursor:pointer}
-.results>.slot>.slot-bar .pager{display:flex;align-items:center;flex:none;margin-left:auto}
-.results>.slot>.slot-bar .pager button{position:relative;width:var(--row);height:var(--row);display:grid;place-items:center;padding:0;border:0;border-radius:7px;background:none;color:var(--muted);cursor:pointer}
-.results>.slot>.slot-bar .pager button:disabled{opacity:.35;cursor:default}
-.results>.slot>.slot-bar .pager-pos{position:relative;display:grid;place-items:center;height:var(--row);min-width:4.6em;padding:0 6px;border-radius:7px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.results>.slot>.slot-bar .pager select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px} /* 16px: iOS zooms into a smaller field */
-.results>.slot>.slot-bar .pager-pos:has(select:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
-@media (hover:hover){.results>.slot>.slot-bar .pager button:not(:disabled):hover,.results>.slot>.slot-bar .pager-pos:hover{background:var(--line);color:var(--text)}}
+/* ---- the board has two kinds of page: its home (the agents, the TODO list, the timeline), and one per agent (where it
+   stands, its cards, its timeline), which a tap on the agent opens. Only the agent's page being read is in the document:
+   the others wait in <template>s, so an id in an agent's card (an SVG's) is never there twice ---- */
+html[data-view=agent] .home{display:none}
+html:not([data-view=agent]) .agent-view{display:none}
+html[data-view=agent] .wrap{padding-top:0}
+.tile .latest{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text2);font-size:12.5px}
+.tile .latest svg{flex:none;color:var(--muted)}
+.tile .latest .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile .latest .n{flex:none;color:var(--faint);font-size:11.5px;white-space:nowrap}
+/* an agent's page: its bar (back to the home, the agent with a list of them all behind its name, ‹ › and the count over
+   a list of its cards) stays at the top down a long card; it runs over the page's side padding, so nothing shows past it */
+.agent-view>.agent-page>.page-bar{--row:28px;position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;margin:0 -28px;padding:10px 22px;background:var(--bg);border-bottom:1px solid var(--line)}
+.agent-view>.agent-page>.page-bar .back{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:2px;min-width:var(--row);height:var(--row);padding:0 10px 0 4px;border:0;border-radius:8px;background:none;color:var(--text2);font:500 13px var(--sans);cursor:pointer}
+.agent-view>.agent-page>.page-bar .pick{position:relative;display:flex;align-items:center;gap:4px;min-width:0;height:var(--row);padding:0 6px 0 8px;border-radius:8px;font-weight:600;font-size:13.5px}
+.agent-view>.agent-page>.page-bar .pick .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-view>.agent-page>.page-bar .pick svg{flex:none;color:var(--muted)}
+.agent-view>.agent-page>.page-bar select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px} /* 16px: iOS zooms into a smaller field */
+.agent-view>.agent-page>.page-bar :is(.pick,.pager-pos):has(select:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.agent-view>.agent-page>.page-bar .pager{display:flex;align-items:center;flex:none;margin-left:auto}
+.agent-view>.agent-page>.page-bar .pager button{position:relative;width:var(--row);height:var(--row);display:grid;place-items:center;padding:0;border:0;border-radius:7px;background:none;color:var(--muted);cursor:pointer}
+.agent-view>.agent-page>.page-bar .pager button:disabled{opacity:.35;cursor:default}
+.agent-view>.agent-page>.page-bar .pager-pos{position:relative;display:grid;place-items:center;height:var(--row);min-width:4.6em;padding:0 6px;border-radius:7px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (hover:hover){.agent-view>.agent-page>.page-bar :is(.back,.pick,.pager-pos,.pager button:not(:disabled)):hover{background:var(--line);color:var(--text)}}
 /* a newer card came while an earlier one is showing */
-.results>.slot.fresh>.slot-bar [data-nav="1"]::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.agent-view>.agent-page.fresh>.page-bar [data-nav="1"]::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.agent-view>.agent-page>.agent-head{display:flex;flex-direction:column;gap:8px;margin-top:20px}
+.agent-head .row{display:flex;align-items:center;gap:10px}
+.agent-head .name{flex:1;min-width:0;margin:0;font:500 24px/1.25 var(--serif)}
+.agent-head .doing{color:var(--text2);font-size:14px}
+.agent-head .summary{color:var(--muted);font-size:13px;white-space:pre-line} /* all of it: the tile shows three lines */
+.agent-head .foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;color:var(--faint);font-size:12px}
+.agent-head .foot span{overflow-wrap:anywhere}
+.agent-head .open-chat{margin-left:auto;height:28px;padding:0 12px;border:1px solid var(--line);border-radius:99px;background:var(--panel);color:var(--text2);font:500 12.5px var(--sans);cursor:pointer}
+@media (hover:hover){.agent-head .open-chat:hover{border-color:var(--line2);color:var(--text)}}
+html:not(.embedded) .agent-head .open-chat{display:none} /* opened on its own the board has no chat to open */
+.agent-view>.agent-page>.slot{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:clip}
+.agent-view>.agent-page>.slot.none{background:none;border:0}
 .card>header{display:flex;align-items:baseline;gap:10px;padding:14px 20px 0}
 .card>header .title{font:500 16px/1.35 var(--serif);flex:1;min-width:0}
 .card>header .when{color:var(--faint);font-size:11.5px;white-space:nowrap}
@@ -100,7 +122,7 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .card-body h1{font-size:21px}.card-body h2{font-size:18px}.card-body h3{font-size:15.5px}.card-body h4{font-size:14px}
 /* "View on board" in Atrium's chat: the card or TODO it points at lights up for a moment */
 @keyframes board-flash{0%,55%{box-shadow:0 0 0 2px var(--accent)}100%{box-shadow:0 0 0 2px transparent}}
-.results>.slot.flash,.todo.flash{animation:board-flash 2.4s ease-out}
+.agent-view>.agent-page>.slot.flash,.todo.flash{animation:board-flash 2.4s ease-out}
 .timeline{list-style:none;margin:0;padding:0;border-left:2px solid var(--line);margin-left:6px}
 .timeline li{position:relative;padding:4px 0 10px 18px;font-size:13px;color:var(--text2)}
 .timeline li::before{content:"";position:absolute;left:-6px;top:10px;width:10px;height:10px;border-radius:50%;background:var(--panel);border:2px solid var(--line2)}
@@ -110,12 +132,11 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .timeline .who{font-weight:600;color:var(--text);cursor:pointer}
 .timeline .when{color:var(--faint);font-size:11.5px;margin-left:6px}
 .empty{color:var(--muted);background:var(--panel);border:1px dashed var(--line2);border-radius:14px;padding:26px;text-align:center}
-.cols{display:grid;grid-template-columns:minmax(0,1fr) 300px;grid-template-areas:"results todo" "results timeline";grid-template-rows:auto 1fr;gap:0 28px;align-items:start}
-/* minmax(0,…), not 1fr: a 1fr column is never narrower than its widest card's code block, table or image, and that
-   made the whole board wider than a phone; this way those scroll inside their card (.card-body) */
-.c-results{grid-area:results}.c-todo{grid-area:todo}.c-timeline{grid-area:timeline}
-/* one column: the TODO first, not under every result */
-@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr);grid-template-areas:"todo" "results" "timeline";grid-template-rows:none}}
+/* the TODO list and the timeline side by side; minmax(0,…), not 1fr: a 1fr column is never narrower than the longest
+   word in it (a path in a TODO), and that made the whole board wider than a phone */
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 28px;align-items:start}
+/* one column: the TODO first */
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
 /* ---- TODO: the human's own, then what agents suggest. Only the board in Atrium (html.embedded) edits it: it asks the
    host, which holds the login; opened on its own the list is read-only ---- */
 .todo-add{display:flex;gap:6px;margin:0 0 10px}
@@ -169,7 +190,7 @@ html:not(.embedded) :is(.todo-add,.todo-acts,.todo-auto){display:none}
 html:not(.embedded) .todo-box{pointer-events:none}
 /* a mouse brings the delete button with it; a finger has it showing */
 @media (hover:hover){.todos:not(.sug) .todo-acts{opacity:0}.todo:hover .todo-acts,.todo:focus-within .todo-acts{opacity:1}}
-@media (pointer:coarse){.todo button{width:30px;height:30px}.todo-add button{width:36px}.todo-add input{min-height:34px}.todo-auto{min-height:30px}.results>.slot>.slot-bar{--row:30px}}
+@media (pointer:coarse){.todo button{width:30px;height:30px}.todo-add button{width:36px}.todo-add input{min-height:34px}.todo-auto{min-height:30px}.agent-view>.agent-page>.page-bar{--row:30px}.agent-head .open-chat{height:30px}}
 /* ---- design system for agent-authored cards ---- */
 table{border-collapse:collapse;width:100%;font-size:13px;margin:.6em 0}
 th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
@@ -213,7 +234,9 @@ h2{font-size:15px;margin:22px 0 10px}
 .agents{grid-template-columns:minmax(0,1fr);gap:10px} /* 0: a long name ellipsizes, not widens every tile past the screen */
 .tile{padding:10px 12px;gap:6px}
 .tile .name{font-size:13px}.tile .doing{font-size:12px}.tile .summary{font-size:11.5px}
-.results>.slot>.slot-bar{padding:4px 4px 4px 12px}.results>.slot>.slot-bar .who{font-size:12px}
+.agent-view>.agent-page>.page-bar{margin:0 -14px;padding:6px 8px}
+.agent-view>.agent-page>.agent-head{margin-top:14px}
+.agent-head .name{font-size:18px}.agent-head .doing{font-size:12.5px}.agent-head .summary{font-size:12px}.agent-head .foot{font-size:11px}
 .card>header{padding:10px 14px 0}.card>header .title{font-size:14px}
 .card-body{padding:8px 14px 12px}
 .card-body h1{font-size:17px}.card-body h2{font-size:15px}.card-body h3{font-size:13.5px}.card-body h4{font-size:12.5px}
@@ -223,7 +246,10 @@ table{font-size:11.5px}code,pre{font-size:11px}
 .cols{column-gap:18px}
 .todo-text,.todo-add input{font-size:12px}.todo-why{font-size:11.5px}.todo-meta{font-size:11px}
 .todo-run{font-size:11.5px}.todo-run .when{font-size:11px}
+.tile .latest{font-size:11.5px}
 }
+/* a phone's narrow screen: the way back is its arrow alone, and the agent's name gets the room */
+@media (max-width:480px){.agent-view>.agent-page>.page-bar .back{padding:0}.agent-view>.agent-page>.page-bar .back .lbl{display:none}}
 """
 
 JS = r"""
@@ -252,51 +278,109 @@ JS = r"""
   }
   remember(document.querySelector('.wrap'));
   tick(); setInterval(tick, 30000);
-  // Results: an agent's cards share its place (.slot), in the order they came, the newest showing; ‹ › and the list
-  // behind the count bring in another from its <template>. One picked there stays when the board comes again, and a dot
-  // on › then says that a newer one came
-  var picked = {};
-  function slots(){ return [].slice.call(document.querySelectorAll('.c-results > .results > .slot')); }  // not what is in a card
-  function own(el){  // a control on a slot's bar, not one an agent drew in its card: that slot
-    var bar = el && el.closest('.slot-bar'), slot = bar && bar.parentElement;
-    return slot && slots().indexOf(slot) >= 0 ? slot : null;
-  }
-  function shown(slot){ return [].slice.call(slot.children).filter(function(c){ return c.classList.contains('card'); })[0]; }
-  function vers(slot){
-    var kept = [].slice.call(slot.children).filter(function(c){ return c.tagName === 'TEMPLATE'; });
-    return kept.length ? kept : [shown(slot)];
+  // An agent's page, opened from its tile or its name: a copy of its <template> (only the page being read is in the
+  // document), and a push brings in just the parts of it that changed. Its cards come in the order they came, the newest
+  // showing; ‹ › and the list behind the count bring in another from its template. One picked there stays while the page
+  // is open, and a dot on › then says that a newer one came
+  var view = null, homeY = 0, built = {}, picked = {}, listed = '';
+  // the board's own parts, from its top: an agent's card (or the Tracker's overview) may use the same names
+  function views(){ return document.querySelector('body > .wrap > .agent-view'); }
+  function tpls(){ return [].slice.call(document.querySelectorAll('body > .wrap > [data-region="pages"] > template')); }
+  function tpl(sid){ return tpls().filter(function(t){ return t.getAttribute('data-agent') === sid; })[0]; }
+  function page(){ var v = views(); return v && [].slice.call(v.children).filter(function(c){ return c.classList.contains('agent-page'); })[0]; }
+  function part(root, name){ return root ? [].slice.call(root.children).filter(function(c){ return c.getAttribute('data-part') === name; })[0] : null; }
+  function slot(){ return part(page(), 'results'); }
+  function bar(){ return part(page(), 'bar'); }
+  function own(el){ var b = el && el.closest('.page-bar'); return b && b === bar() ? b : null; }  // the page's bar, not one an agent drew in its card
+  function shown(s){ return [].slice.call(s.children).filter(function(c){ return c.classList.contains('card'); })[0]; }
+  function vers(s){
+    var kept = [].slice.call(s.children).filter(function(c){ return c.tagName === 'TEMPLATE'; });
+    return kept.length ? kept : [shown(s)].filter(Boolean);
   }
   function vid(el){ return el.getAttribute('data-key') + '@' + el.getAttribute('data-at'); }
-  function index(slot){ return vers(slot).map(vid).indexOf(vid(shown(slot))); }
-  function show(slot, i){
-    var vs = vers(slot), n = vs.length, cur = shown(slot), sid = slot.getAttribute('data-slot'), pager = slot.querySelector(':scope > .slot-bar .pager');
+  function index(){ var s = slot(), cur = s && shown(s); return cur ? vers(s).map(vid).indexOf(vid(cur)) : -1; }
+  function show(i){
+    var s = slot(), vs = s ? vers(s) : [], n = vs.length, cur = s && shown(s), pager = bar() && bar().querySelector('.pager');
     if(!pager || !vs[i]) return;
     if(vid(cur) !== vid(vs[i])){ cur.replaceWith(vs[i].content.firstElementChild.cloneNode(true)); tick(); }
     pager.querySelector('[data-nav="-1"]').disabled = i === 0;
     pager.querySelector('[data-nav="1"]').disabled = i === n - 1;
     pager.querySelector('.pager-n').textContent = (i + 1) + ' / ' + n;
     pager.querySelector('select').selectedIndex = i;
-    if(i === n - 1){ delete picked[sid]; slot.classList.remove('fresh'); }
-    else picked[sid] = {v: vid(vs[i]), newest: picked[sid] ? picked[sid].newest : vid(vs[n - 1])};
+    if(i === n - 1){ delete picked[view]; page().classList.remove('fresh'); }
+    else picked[view] = {v: vid(vs[i]), newest: picked[view] ? picked[view].newest : vid(vs[n - 1])};
   }
-  function go(slot, i){  // read from its start: down a long card its bar stays in view, the card's top doesn't
-    if(!vers(slot)[i]) return;
-    show(slot, i);
-    var top = slot.getBoundingClientRect().top;
+  function covered(){ var b = bar(); return b ? b.offsetHeight : 0; }  // what the bar covers at the top of the window
+  function go(i){  // read from its start: down a long card the bar stays in view, the card's top doesn't
+    var s = slot();
+    if(!s || !vers(s)[i]) return;
+    show(i);
+    var top = s.getBoundingClientRect().top - covered();
     if(top < 0) window.scrollBy(0, top - 8);
   }
   function repick(){
-    slots().forEach(function(slot){
-      var sid = slot.getAttribute('data-slot'), p = picked[sid], vs = vers(slot), i = p ? vs.map(vid).indexOf(p.v) : -1;
-      if(!p) return;
-      if(i < 0){ delete picked[sid]; return; }  // gone: the newest shows
-      show(slot, i);
-      slot.classList.toggle('fresh', !!picked[sid] && vid(vs[vs.length - 1]) !== p.newest);
+    var s = slot(), p = view && picked[view], vs = s ? vers(s) : [], i = p ? vs.map(vid).indexOf(p.v) : -1;
+    if(!p) return;
+    if(i < 0){ delete picked[view]; return; }  // gone: the newest shows
+    show(i);
+    page().classList.toggle('fresh', !!picked[view] && vid(vs[vs.length - 1]) !== p.newest);
+  }
+  function parts(root){ var o = {}; [].slice.call(root.children).forEach(function(c){ var n = c.getAttribute('data-part'); if(n) o[n] = c.outerHTML; }); return o; }
+  // the list behind the name: every agent with a page, in the order they came (the rail's). Made here, not in each page:
+  // a list in each would make the board grow with the square of its agents
+  function listAgents(){
+    var sel = bar() && bar().querySelector('.pick select');
+    if(!sel) return;
+    var all = tpls().map(function(t){ return [t.getAttribute('data-agent'), t.getAttribute('data-name')]; }), key = JSON.stringify([view, all]);
+    if(key === listed && sel.options.length) return;
+    sel.textContent = '';
+    all.forEach(function(a){ sel.appendChild(new Option(a[1], a[0], false, a[0] === view)); });
+    listed = key;
+  }
+  function openPage(sid, again){  // again: the page that was showing, made again (a reload, a new layout) as it was read
+    var t = tpl(sid), v = views();
+    if(!t || !v) return false;
+    if(!view) homeY = window.pageYOffset;
+    if(!again) delete picked[sid];  // opened anew: its newest card
+    v.innerHTML = '';
+    v.appendChild(t.content.cloneNode(true));
+    built = parts(t.content.firstElementChild);
+    view = sid; listed = '';
+    document.documentElement.setAttribute('data-view', 'agent');
+    listAgents(); tick(); repick();
+    if(!again) window.scrollTo(0, 0);
+    return true;
+  }
+  function goHome(){
+    if(!view) return;
+    view = null;
+    document.documentElement.removeAttribute('data-view');
+    views().innerHTML = '';
+    window.scrollTo(0, homeY);
+  }
+  // after a push: the open page takes in the parts of it that changed, and the card picked in it stays; an agent that
+  // left the board (archived) leaves the board's home showing. y: where it was read, when the push emptied the page
+  function refresh(y){
+    if(!view) return;
+    var t = tpl(view), p = page();
+    if(!t){ goHome(); return; }
+    if(!p){ openPage(view, true); window.scrollTo(0, y || 0); return; }
+    var next = t.content.firstElementChild, now = parts(next), changed = false;
+    Object.keys(now).forEach(function(n){
+      var mine = part(p, n);
+      if(now[n] === built[n] || !mine) return;
+      mine.replaceWith(part(next, n).cloneNode(true));
+      changed = true;
     });
+    built = now;
+    if(changed){ tick(); repick(); }
+    listAgents();  // a bar that came again comes with an empty list; an agent came or went
   }
   document.addEventListener('change', function(e){
-    var sel = e.target.closest && e.target.closest('.pager select'), slot = own(sel);
-    if(slot) go(slot, sel.selectedIndex);
+    var sel = e.target;
+    if(sel.tagName !== 'SELECT' || !own(sel)) return;
+    if(sel.closest('.pager')) go(sel.selectedIndex);
+    else if(sel.value && sel.value !== view) openPage(sel.value);  // the list of agents behind the name
   });
   // the TODO list is changed by the host (Atrium), which holds the login; the board it pushes back shows the result
   function todo(msg){ msg.type = 'atrium:todo'; window.parent.postMessage(msg, '*'); }
@@ -307,17 +391,20 @@ JS = r"""
   // no <form>: a sandbox without allow-forms drops a form's submit before its submit event
   document.addEventListener('keydown', function(e){
     if(e.target.id === 'todo-input' && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229){ e.preventDefault(); addTodo(); }
-    // ← → on a card's ‹ ›, as on them
-    var nav = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) && e.target.closest && e.target.closest('.pager button'), slot = own(nav);
-    if(slot){
-      e.preventDefault(); go(slot, index(slot) + (e.key === 'ArrowLeft' ? -1 : 1));
-      if(nav.disabled) slot.querySelector(':scope > .slot-bar .pager button:not(:disabled)').focus();  // at an end: the other one, for the way back
+    if(e.key === 'Enter' && e.target.matches && e.target.matches('.agents > .tile[data-agent]')) openPage(e.target.getAttribute('data-agent'));
+    // ← → on a page's ‹ ›, as on them
+    var nav = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) && e.target.closest && e.target.closest('.pager button');
+    if(own(nav)){
+      e.preventDefault(); go(index() + (e.key === 'ArrowLeft' ? -1 : 1));
+      if(nav.disabled) bar().querySelector('.pager button:not(:disabled)').focus();  // at an end: the other one, for the way back
     }
   });
   document.addEventListener('click', function(e){
-    var nav = e.target.closest('.pager button'), mine = own(nav);
-    if(mine){ go(mine, index(mine) + +nav.getAttribute('data-nav')); return; }
-    var act = e.target.closest('[data-act]');
+    var t = e.target, nav = t.closest('.pager button');
+    if(own(nav)){ go(index() + +nav.getAttribute('data-nav')); return; }
+    if(own(t.closest('[data-go="home"]'))){ goHome(); return; }
+    if(t.closest('.card-body')) return;  // what an agent drew in its card is its own
+    var act = t.closest('[data-act]');
     if(act && embedded){
       var a = act.getAttribute('data-act'), li = act.closest('[data-todo]');
       if(a === 'add') addTodo();
@@ -325,13 +412,17 @@ JS = r"""
       else if(li){ li.classList.add('pending'); todo({action:a, id:li.getAttribute('data-todo')}); }
       return;
     }
-    var el = e.target.closest('[data-session]'); if(!el || e.target.closest('a,summary,button')) return;
+    if(t.closest('a,summary')) return;
+    var ag = t.closest('[data-agent]');  // an agent's tile or name: its page
+    if(ag){ openPage(ag.getAttribute('data-agent')); return; }
+    var el = t.closest('[data-session]');  // its chat (Open chat, a TODO's agent, an agent no longer on the board)
+    if(!el || (t.closest('button') && !t.closest('button[data-session]'))) return;
     if(embedded) window.parent.postMessage({type:'atrium:open-session', sessionId: el.getAttribute('data-session')}, '*');
   });
   // "View on board" in Atrium's chat: a card (the first of these sessions' that has it: the agent, then the one it was
-  // forked from; of a key published again, the version published at the call's time) or a TODO (by its id, else by its
-  // text), unfolded, shown, scrolled to and lit up; the host hears when it isn't on the board (its agent archived, the
-  // TODO dismissed)
+  // forked from; of a key published again, the version published at the call's time) on its agent's page, or a TODO (by
+  // its id, else by its text) on the board's home, unfolded, shown, scrolled to and lit up; the host hears when it isn't
+  // on the board (its agent archived, the TODO dismissed)
   function words(s){ return String(s || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase(); }
   function focusOn(f){
     var el = null, best = null;
@@ -343,25 +434,27 @@ JS = r"""
       // of the first of the sessions that has the key
       var near = null;
       (f.sessions || []).forEach(function(sid, rank){
-        var slot = slots().filter(function(s){ return s.getAttribute('data-slot') === sid; })[0], within = [];
-        (slot ? vers(slot) : []).forEach(function(v, i){
+        var t = tpl(sid), s = t && part(t.content.firstElementChild, 'results'), within = [];
+        (s ? vers(s) : []).forEach(function(v, i){
           if(v.getAttribute('data-key') !== f.card) return;
-          var t = +v.getAttribute('data-at'), d = t - (f.at || Infinity), off = f.nth == null && d >= -5 ? Math.abs(d) : 1e12 + rank * 1e6 - i;
-          if(f.nth != null && d >= 0 && !(t > f.until + 2)) within.push({slot: slot, i: i});
-          if(!best || off < best.off) best = {slot: slot, i: i, off: off};
+          var at = +v.getAttribute('data-at'), d = at - (f.at || Infinity), off = f.nth == null && d >= -5 ? Math.abs(d) : 1e12 + rank * 1e6 - i;
+          if(f.nth != null && d >= 0 && !(at > f.until + 2)) within.push({sid: sid, i: i});
+          if(!best || off < best.off) best = {sid: sid, i: i, off: off};
         });
         if(!near && within.length) near = within[Math.min(f.nth, within.length - 1)];
       });
       best = near || best;
-      if(best){ show(best.slot, best.i); el = best.slot; }
+      if(best && (best.sid === view || openPage(best.sid))){ show(best.i); el = slot(); }
     } else {
+      goHome();  // the TODO list is there
       var todos = [].slice.call(document.querySelectorAll('[data-todo]')), text = words(f.text).slice(0, 300);
       el = todos.filter(function(li){ return f.todo && li.getAttribute('data-todo') === f.todo; })[0] ||
         todos.filter(function(li){ var t = li.querySelector('.todo-text'); return text && t && words(t.textContent) === text; })[0] || null;
     }
     if(!el){ window.parent.postMessage({type:'atrium:not-on-board', todo: !f.card}, '*'); return; }
     var fold = el.closest('details'); if(fold) fold.open = true;
-    window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.pageYOffset - 16));  // at once: lit when it is there
+    // at once: lit when it is there; on an agent's page, below its bar
+    window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.pageYOffset - 16 - (view ? covered() : 0)));
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
   // Embedded in Atrium: the host pushes fresh HTML and we swap the content in place (keeps scroll).
@@ -371,11 +464,11 @@ JS = r"""
       var doc = new DOMParser().parseFromString(d.html, 'text/html');
       // From a newer Atrium than this page (the host pushes right after a restart): its stylesheet comes in too, or an
       // open board keeps the old layout, the Home Screen app's until it is closed. A new script can't come in that way:
-      // the page loads again, at the theme it shows, and with what it was to scroll to.
+      // the page loads again, at the theme it shows, on the agent's page it shows, and with what it was to scroll to.
       var js = doc.getElementById('board-js'), css = doc.getElementById('board-css'), own = document.getElementById('board-css');
       if(js && js.textContent !== document.getElementById('board-js').textContent){
         location.replace(location.pathname + '?theme=' + document.documentElement.getAttribute('data-theme') +
-          (d.focus ? '&focus=' + encodeURIComponent(JSON.stringify(d.focus)) : ''));
+          (view ? '&view=' + encodeURIComponent(view) : '') + (d.focus ? '&focus=' + encodeURIComponent(JSON.stringify(d.focus)) : ''));
         return;
       }
       if(css && css.textContent !== own.textContent) own.textContent = css.textContent;
@@ -392,25 +485,33 @@ JS = r"""
         });
         cur.querySelectorAll('details[id]').forEach(function(d){ if(d.id in open) d.open = open[d.id]; });
       } else {  // laid out differently (a new Atrium): all of it, but for the field being typed in
-        var field = document.getElementById('todo-input'), typing = document.activeElement === field;
-        cur.innerHTML = next.innerHTML;
+        var field = document.getElementById('todo-input'), typing = document.activeElement === field, y = window.pageYOffset;
+        cur.innerHTML = next.innerHTML;  // an agent's page with it: where it was read, before the page went short
         var fresh = document.getElementById('todo-input');
         if(field && fresh){ fresh.replaceWith(field); if(typing) field.focus(); }
       }
       remember(next);
-      repick();
+      refresh(y);
       tick();
       if(d.focus) focusOn(d.focus);
     }
     if(d.type === 'atrium:theme' && d.theme){ document.documentElement.setAttribute('data-theme', d.theme); }
   });
+  if(q.get('view')) openPage(q.get('view'), true);
   if(embedded && q.get('focus')){
     window.addEventListener('load', function(){ try { focusOn(JSON.parse(q.get('focus'))); } catch(err){} });
   }
-  if(window.top === window){  // opened on its own it loads again every 20 s, with the cards picked in it
-    var mark = 'atrium-board-picked:' + location.pathname;
-    try { picked = JSON.parse(sessionStorage.getItem(mark)) || {}; repick(); } catch(err){}
-    setTimeout(function(){ try { sessionStorage.setItem(mark, JSON.stringify(picked)); } catch(err){} location.reload(); }, 20000);
+  if(window.top === window){  // opened on its own it loads again every 20 s, on the page and with the card picked in it
+    var mark = 'atrium-board-picked:' + location.pathname, kept = {};
+    if('scrollRestoration' in history) history.scrollRestoration = 'manual';  // an agent's page is made after the load
+    try { kept = JSON.parse(sessionStorage.getItem(mark)) || {}; } catch(err){}
+    picked = kept.picked || {};
+    if(kept.view && openPage(kept.view, true)){ homeY = kept.homeY || 0; window.scrollTo(0, kept.y || 0); }
+    else window.scrollTo(0, (kept.view ? kept.homeY : kept.y) || 0);  // its agent gone (archived): the home, where it was
+    setTimeout(function(){
+      try { sessionStorage.setItem(mark, JSON.stringify({view: view, picked: picked, y: window.pageYOffset, homeY: homeY})); } catch(err){}
+      location.reload();
+    }, 20000);
   }
 })();
 """
@@ -434,14 +535,20 @@ def _agent_order(a: dict[str, Any]) -> tuple[int, float]:
     return (rank, -(a.get("updated_at") or 0))
 
 
-def _tile(a: dict[str, Any]) -> str:
+def _status(a: dict[str, Any]) -> str:
+    """The status an agent shows: its own, unless its process says otherwise (it waits for an approval, it runs)."""
     st = a.get("status") or "idle"
+    live = (a.get("stats") or {}).get("live")
+    if live == "waiting":
+        return "waiting"
+    if live == "running" and st in ("idle", "done"):
+        return "working"
+    return st
+
+
+def _foot(a: dict[str, Any]) -> str:
     stats = a.get("stats") or {}
     live = stats.get("live")
-    if live == "waiting":
-        st = "waiting"
-    elif live == "running" and st in ("idle", "done"):
-        st = "working"
     foot = []
     if live:
         foot.append(f"<span>● {_e(LIVE_LABEL.get(live, live))}</span>")
@@ -457,19 +564,42 @@ def _tile(a: dict[str, Any]) -> str:
     last = stats.get("last_active") or a.get("updated_at")
     if last:
         foot.append(f"<span>{_ts(last)}</span>")
+    return "".join(foot)
+
+
+def _versions(a: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """An agent's cards in the order they came (``history``: what a card published again replaced), as (key, card)."""
+    return sorted([(h.get("key") or "main", h) for h in a.get("history") or []] + list((a.get("cards") or {}).items()),
+                  key=lambda kc: kc[1].get("updated_at") or 0)
+
+
+CARDS = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>'
+
+
+def _tile(a: dict[str, Any]) -> str:
+    """An agent on the board's home; a tap opens its page."""
+    st, name, versions = _status(a), a.get("name") or "Agent", _versions(a)
     prog = int(a.get("progress") or 0)
+    latest = ""
+    if versions:  # what its page opens on
+        n = len(versions)
+        latest = (f'<div class="latest">{CARDS}<span class="t">{_e(versions[-1][1].get("title"))}</span>'
+                  f'{f"<span class=n>{n} cards</span>" if n > 1 else ""}</div>')
     return f"""
-<div class="tile st-{_e(st)}" data-session="{_e(a.get('session_id'))}">
-  <div class="row"><span class="dot"></span><span class="name" title="{_e(a.get('name'))}">{_e(a.get('name') or 'Agent')}</span><span class="pill">{_e(STATUS_LABEL.get(st, st))}</span></div>
+<div class="tile st-{_e(st)}" data-agent="{_e(a.get('session_id'))}" tabindex="0" role="link" aria-label="{_e(name)}: its page">
+  <div class="row"><span class="dot"></span><span class="name" title="{_e(name)}">{_e(name)}</span><span class="pill">{_e(STATUS_LABEL.get(st, st))}</span></div>
   <div class="progress" title="{prog}%"><span style="width:{prog}%"></span></div>
   <div class="doing">{_e(a.get('doing')) or '<span class="muted">—</span>'}</div>
   {f'<div class="summary">{_e(a.get("summary"))}</div>' if a.get('summary') else ''}
-  <div class="foot">{''.join(foot)}</div>
+  {latest}
+  <div class="foot">{_foot(a)}</div>
 </div>"""
 
 
 PREV = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>'
 NEXT = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>'
+BACK = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>'
+DOWN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
 
 
 def _card(key: str, c: dict[str, Any]) -> str:
@@ -479,13 +609,14 @@ def _card(key: str, c: dict[str, Any]) -> str:
 </article>"""
 
 
-def _slot(a: dict[str, Any]) -> str:
-    """An agent's place under Results: its cards in the order they came (``history``: what a card published again
-    replaced), the newest showing. Each is in a template too, for ‹ › and the list behind the count to bring in: only
-    the one showing is in the page, so the ids of a diagram in it are its own."""
-    sid, name = _e(a.get("session_id")), _e(a.get("name") or "Agent")
-    versions = sorted([(h.get("key") or "main", h) for h in a.get("history") or []] + list((a.get("cards") or {}).items()),
-                      key=lambda kc: kc[1].get("updated_at") or 0)
+def _agent_page(a: dict[str, Any], entries: list[dict[str, Any]]) -> str:
+    """An agent's page, in a template until it is opened: its bar (back to the home, the agent over a list of them all,
+    ‹ › and the count over a list of its cards), where it stands, its cards and its timeline. The cards come in the order
+    they came, the newest showing; each is in a template too, for ‹ › and the list to bring in: only the one showing is in
+    the page, so the ids of a diagram in it are its own. The parts (``data-part``) are what a push replaces one by one;
+    the list of agents is filled in when the page opens, from the templates' names."""
+    sid, name, st = _e(a.get("session_id")), _e(a.get("name") or "Agent"), _status(a)
+    versions = _versions(a)
     cards = [_card(k, c) for k, c in versions]
     n, pager, kept = len(cards), "", ""
     if n > 1:
@@ -495,11 +626,34 @@ def _slot(a: dict[str, Any]) -> str:
                  f'<span class="pager-pos"><span class="pager-n">{n} / {n}</span><select aria-label="All cards of {name}">{options}</select></span>'
                  f'<button type="button" data-nav="1" aria-label="Later card" title="Later card" disabled>{NEXT}</button></span>')
         kept = "".join(f'<template data-key="{_e(k)}" data-at="{c.get("updated_at") or 0:.3f}">{card}</template>' for (k, c), card in zip(versions, cards))
-    return f"""
-<section class="slot" data-slot="{sid}">
-  <div class="slot-bar"><span class="who" data-session="{sid}" title="{name}">{name}</span>{pager}</div>
-  {cards[-1]}{kept}
-</section>"""
+    bar = (f'<div class="page-bar" data-part="bar"><button type="button" class="back" data-go="home" aria-label="Back to the board" title="Back to the board">'
+           f'{BACK}<span class="lbl">Board</span></button><span class="pick"><span class="name">{name}</span>{DOWN}'
+           f'<select aria-label="Another agent\'s page"></select></span>{pager}</div>')
+    prog = int(a.get("progress") or 0)
+    head = f"""<header class="agent-head st-{_e(st)}" data-part="head">
+  <div class="row"><span class="dot"></span><h1 class="name">{name}</h1><span class="pill">{_e(STATUS_LABEL.get(st, st))}</span></div>
+  <div class="progress" title="{prog}%"><span style="width:{prog}%"></span></div>
+  <div class="doing">{_e(a.get('doing')) or '<span class="muted">—</span>'}</div>
+  {f'<div class="summary">{_e(a.get("summary"))}</div>' if a.get('summary') else ''}
+  <div class="foot">{_foot(a)}<button type="button" class="open-chat" data-session="{sid}">Open chat</button></div>
+</header>"""
+    results = (f'<div class="slot" data-part="results">{cards[-1]}{kept}</div>' if n else
+               '<div class="slot none" data-part="results"><div class="empty">No results yet: the cards this agent publishes show here.</div></div>')
+    tl = "".join(_entry(t) for t in entries) or '<li class="muted">Nothing yet.</li>'
+    return (f'<template data-agent="{sid}" data-name="{name}"><section class="agent-page">{bar}{head}<h2>Results</h2>{results}'
+            f'<h2>Timeline</h2><ul class="timeline" data-part="timeline">{tl}</ul></section></template>')
+
+
+def _opens(sid: str | None, agents: dict[str, Any]) -> str:
+    """What a tap on an agent's name opens: its page, or its chat once it has none (archived)."""
+    a = agents.get(sid or "")
+    return f'data-agent="{_e(sid)}"' if a and not (a.get("stats") or {}).get("archived") else f'data-session="{_e(sid)}"'
+
+
+def _entry(t: dict[str, Any], agents: dict[str, Any] | None = None) -> str:
+    """A line of a timeline: the board's (``agents``: whose name it starts with), or an agent's own page's."""
+    who = f'<span class="who" {_opens(t.get("session_id"), agents)}>{_e(t.get("agent"))}</span> ' if agents is not None and t.get("agent") else ""
+    return f"""<li class="k-{_e(t.get('kind'))}">{who}{_e(t.get('text'))}<span class="when">{_ts(t.get('ts'))}</span></li>"""
 
 
 def is_suggestion(t: dict[str, Any]) -> bool:
@@ -520,8 +674,8 @@ def due_for_agent(t: dict[str, Any], since: float) -> bool:
     return not t.get("done") and not is_suggestion(t) and not t.get("worker") and in_list_since(t) >= since
 
 
-def _who(t: dict[str, Any]) -> str:
-    return f'<span class="who" data-session="{_e(t.get("session_id"))}">{_e(t.get("agent") or "Agent")}</span>' if t.get("session_id") else _e(t.get("agent"))
+def _who(t: dict[str, Any], agents: dict[str, Any]) -> str:
+    return f'<span class="who" {_opens(t.get("session_id"), agents)}>{_e(t.get("agent") or "Agent")}</span>' if t.get("session_id") else _e(t.get("agent"))
 
 
 # the line a TODO's agent (todo_agent.py) gets under it, by where it stands
@@ -567,7 +721,7 @@ def _todo(t: dict[str, Any], agents: dict[str, Any], auto: bool, since: float) -
         meta = f"done by {who} · " if t.get("done_by") else "done "
         meta += _ts(t.get("done_at"))
     else:
-        meta = ("" if sug else "from " if t.get("source") == "agent" else "via ") + _who(t) + " · " if t.get("agent") else ""
+        meta = ("" if sug else "from " if t.get("source") == "agent" else "via ") + _who(t, agents) + " · " if t.get("agent") else ""
         meta += _ts(t.get("created_at"))
         st = None if sug else worker_state(t, agents) or ("queued" if auto and due_for_agent(t, since) else None)
         if st:
@@ -610,24 +764,20 @@ def _todos(todos: list[dict[str, Any]], agents: dict[str, Any], auto: bool, sinc
 
 
 def render_board(state: dict[str, Any], project_name: str, project_path: str, todo_auto: bool = False) -> str:
-    shown = [a for a in state.get("agents", {}).values() if not (a.get("stats") or {}).get("archived")]
+    everyone = state.get("agents") or {}
+    shown = [a for a in everyone.values() if not (a.get("stats") or {}).get("archived")]
     agents = sorted(shown, key=_agent_order)
     active = sum(1 for a in agents if a.get("status") in ("working", "waiting", "blocked") or (a.get("stats") or {}).get("live") in ("running", "waiting"))
     ov = state.get("overview") or {}
 
     tiles = "".join(_tile(a) for a in agents) or '<div class="empty">No agents yet. Start one from Atrium — it will appear here.</div>'
 
-    # one place per agent, in the order they came to the board (the rail's): a new one goes last, and none moves
-    slots = [_slot(a) for a in shown if a.get("cards")]
-    card_html = "".join(slots) or '<div class="empty">Agents publish their results here as HTML cards.</div>'
+    timeline = list(reversed(state.get("timeline") or []))
+    tl_html = "".join(_entry(t, everyone) for t in timeline[:60]) or '<li class="muted">Nothing yet.</li>'
+    # a page per agent, in the order they came to the board (the rail's): a new one goes last
+    pages = "".join(_agent_page(a, [t for t in timeline if t.get("session_id") == a.get("session_id")][:60]) for a in shown)
 
-    tl = list(reversed(state.get("timeline") or []))[:60]
-    tl_html = "".join(
-        f"""<li class="k-{_e(t.get('kind'))}">{f'<span class="who" data-session="{_e(t.get("session_id"))}">{_e(t.get("agent"))}</span> ' if t.get('agent') else ''}{_e(t.get('text'))}<span class="when">{_ts(t.get('ts'))}</span></li>"""
-        for t in tl
-    ) or '<li class="muted">Nothing yet.</li>'
-
-    n_todo, todo_html = _todos(state.get("todos") or [], state.get("agents") or {}, todo_auto, state.get("todo_auto_since") or 0)
+    n_todo, todo_html = _todos(state.get("todos") or [], everyone, todo_auto, state.get("todo_auto_since") or 0)
     auto_tip = "Agents do these TODOs: on. Click to turn it off" if todo_auto else "Agents do these TODOs: off (▶ on one starts its agent). Click to turn it on"
 
     updated = state.get("updated_at") or time.time()
@@ -636,6 +786,7 @@ def render_board(state: dict[str, Any], project_name: str, project_path: str, to
 <title>{_e(project_name)} · Atrium Board</title>
 <style id="board-css">{CSS}</style></head>
 <body><div class="wrap">
+<div class="home">
 <header class="top" data-region="top">
   <div>
     <div class="eyebrow">Atrium Board</div>
@@ -648,7 +799,6 @@ def render_board(state: dict[str, Any], project_name: str, project_path: str, to
 <div data-region="agents"><h2>Agents <span class="count">{len(agents)}</span></h2>
 <section class="agents">{tiles}</section></div>
 <div class="cols">
-  <div class="c-results" data-region="results"><h2>Results <span class="count">{len(slots)}</span></h2><section class="results">{card_html}</section></div>
   <div class="c-todo">
     <h2 data-region="todo-head">TODO <span class="count">{n_todo}</span><button class="todo-auto{' on' if todo_auto else ''}" data-act="auto" aria-pressed="{'true' if todo_auto else 'false'}" aria-label="Agents do these TODOs" title="{auto_tip}">Auto</button></h2>
     <div class="todo-add"><input id="todo-input" type="text" placeholder="Add a TODO…" maxlength="300" enterkeyhint="done" autocomplete="off" aria-label="New TODO"><button data-act="add" aria-label="Add" title="Add">+</button></div>
@@ -656,6 +806,9 @@ def render_board(state: dict[str, Any], project_name: str, project_path: str, to
   </div>
   <div class="c-timeline" data-region="timeline"><h2>Timeline</h2><ul class="timeline">{tl_html}</ul></div>
 </div>
+</div>
+<div class="agent-view"></div>
+<div data-region="pages">{pages}</div>
 </div>
 <script id="board-js">{JS}</script>
 </body></html>
