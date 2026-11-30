@@ -8,6 +8,7 @@ told about in their system prompt (see ``prompts.py``).
 
 from __future__ import annotations
 
+import hashlib
 import html
 import time
 from typing import Any
@@ -77,10 +78,11 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .st-done .progress>span{background:var(--ok)}
 /* ---- the board has two kinds of page: its home (the agents, the TODO list, the timeline), and one per agent (where it
    stands, its cards, its timeline), which a tap on the agent opens. Only the agent's page being read is in the document:
-   the others wait in <template>s, so an id in an agent's card (an SVG's) is never there twice ---- */
-html[data-view=agent] .home{display:none}
-html:not([data-view=agent]) .agent-view{display:none}
-html[data-view=agent] .wrap{padding-top:0}
+   the others wait in <template>s, so an id in an agent's card (an SVG's) is never there twice. The board's own parts
+   only (body>.wrap>…): an agent's card, or the Tracker's overview, may use the same class names ---- */
+html[data-view=agent] body>.wrap>.home{display:none}
+html:not([data-view=agent]) body>.wrap>.agent-view{display:none}
+html[data-view=agent] body>.wrap{padding-top:0}
 .tile .latest{display:flex;align-items:center;gap:6px;min-width:0;color:var(--text2);font-size:12.5px}
 .tile .latest svg{flex:none;color:var(--muted)}
 .tile .latest .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -264,17 +266,37 @@ JS = r"""
   if(embedded) document.documentElement.classList.add('embedded');
   // What the server last sent: each region's HTML (a region that comes again the same is left as it is, its open
   // <details> too, and nothing is laid out again), and what is round them. Read before tick() rewrites the times, and
-  // kept as it came: the page itself may differ from it (the browser's own attributes on a field being typed in).
+  // kept as it came: the page itself may differ from it (the browser's own attributes on a field being typed in). The
+  // agents' pages are compared template by template instead (syncPages): they are most of the board.
   var last, skeleton;
+  // the board's own regions: not one inside another (the Tracker's overview may hold anything) or in the open agent's page
+  function regions(root){ return [].slice.call(root.querySelectorAll('[data-region]')).filter(function(r){ return !r.parentElement.closest('[data-region], .agent-view'); }); }
   function remember(wrap){
     last = {};
-    wrap.querySelectorAll('[data-region]').forEach(function(r){ last[r.getAttribute('data-region')] = r.innerHTML; });
+    regions(wrap).forEach(function(r){ var n = r.getAttribute('data-region'); if(n !== 'pages') last[n] = r.innerHTML; });
     skeleton = emptied(wrap);
   }
-  function emptied(wrap){
-    var c = wrap.cloneNode(true);
-    c.querySelectorAll('[data-region]').forEach(function(r){ r.innerHTML = ''; });
-    return c.innerHTML;
+  function emptied(wrap){  // the board without what is in its regions: copied without it, not copied whole and emptied
+    function copy(n){
+      var c = n.cloneNode(n.nodeName === 'TEMPLATE');
+      if(!(n.nodeType === 1 && n.hasAttribute('data-region')) && n.nodeName !== 'TEMPLATE')
+        for(var k = n.firstChild; k; k = k.nextSibling) c.appendChild(copy(k));
+      return c;
+    }
+    return copy(wrap).innerHTML;
+  }
+  // the agents' pages as the server sent them: a template whose content is the same (data-v) stays the same node, in
+  // the order they came
+  function syncPages(mine, next){
+    var have = {};
+    [].slice.call(mine.children).forEach(function(t){ have[t.getAttribute('data-agent')] = t; });
+    var want = [].slice.call(next.children).map(function(t){
+      var old = have[t.getAttribute('data-agent')];
+      return old && old.getAttribute('data-v') === t.getAttribute('data-v') ? old : document.importNode(t, true);
+    });
+    var at = mine.firstElementChild;  // what is before it is in place
+    want.forEach(function(t){ if(t === at) at = at.nextElementSibling; else mine.insertBefore(t, at); });
+    while(at){ var gone = at; at = at.nextElementSibling; gone.remove(); }
   }
   remember(document.querySelector('.wrap'));
   tick(); setInterval(tick, 30000);
@@ -321,7 +343,7 @@ JS = r"""
   function repick(){
     var s = slot(), p = view && picked[view], vs = s ? vers(s) : [], i = p ? vs.map(vid).indexOf(p.v) : -1;
     if(!p) return;
-    if(i < 0){ delete picked[view]; return; }  // gone: the newest shows
+    if(i < 0){ delete picked[view]; page().classList.remove('fresh'); return; }  // gone (removed, or past the history's cap): the newest shows
     show(i);
     page().classList.toggle('fresh', !!picked[view] && vid(vs[vs.length - 1]) !== p.newest);
   }
@@ -477,11 +499,14 @@ JS = r"""
       if(emptied(next) === skeleton){
         // region by region: what is between them, the TODO's input, stays, with what is being typed in it and the
         // phone's keyboard up
-        var open = {};
+        var open = {}, mine = {};
         cur.querySelectorAll('details[id]').forEach(function(d){ open[d.id] = d.open; });
-        next.querySelectorAll('[data-region]').forEach(function(r){
-          var name = r.getAttribute('data-region'), mine = cur.querySelector('[data-region="' + name + '"]');
-          if(mine && (r.innerHTML !== last[name] || mine.querySelector('.pending'))) mine.innerHTML = r.innerHTML;
+        regions(cur).forEach(function(r){ mine[r.getAttribute('data-region')] = r; });
+        regions(next).forEach(function(r){
+          var name = r.getAttribute('data-region'), m = mine[name];
+          if(!m) return;
+          if(name === 'pages') syncPages(m, r);
+          else if(r.innerHTML !== last[name] || m.querySelector('.pending')) m.innerHTML = r.innerHTML;
         });
         cur.querySelectorAll('details[id]').forEach(function(d){ if(d.id in open) d.open = open[d.id]; });
       } else {  // laid out differently (a new Atrium): all of it, but for the field being typed in
@@ -640,8 +665,10 @@ def _agent_page(a: dict[str, Any], entries: list[dict[str, Any]]) -> str:
     results = (f'<div class="slot" data-part="results">{cards[-1]}{kept}</div>' if n else
                '<div class="slot none" data-part="results"><div class="empty">No results yet: the cards this agent publishes show here.</div></div>')
     tl = "".join(_entry(t) for t in entries) or '<li class="muted">Nothing yet.</li>'
-    return (f'<template data-agent="{sid}" data-name="{name}"><section class="agent-page">{bar}{head}<h2>Results</h2>{results}'
-            f'<h2>Timeline</h2><ul class="timeline" data-part="timeline">{tl}</ul></section></template>')
+    inner = (f'<section class="agent-page">{bar}{head}<h2>Results</h2>{results}'
+             f'<h2>Timeline</h2><ul class="timeline" data-part="timeline">{tl}</ul></section>')
+    v = hashlib.blake2b(f"{sid}\n{name}\n{inner}".encode(), digest_size=8).hexdigest()  # what a push compares
+    return f'<template data-agent="{sid}" data-name="{name}" data-v="{v}">{inner}</template>'
 
 
 def _opens(sid: str | None, agents: dict[str, Any]) -> str:
@@ -716,8 +743,8 @@ def _todo(t: dict[str, Any], agents: dict[str, Any], auto: bool, since: float) -
     run = ""
     if done:
         who = _e(t["done_by"])
-        if w.get("session") and w.get("name") == t.get("done_by"):  # its agent: a tap opens it
-            who = f'<span class="who" data-session="{_e(w["session"])}">{who}</span>'
+        if w.get("session") and w.get("name") == t.get("done_by"):  # its agent: a tap opens its page, as any agent's name
+            who = f'<span class="who" {_opens(w["session"], agents)}>{who}</span>'
         meta = f"done by {who} · " if t.get("done_by") else "done "
         meta += _ts(t.get("done_at"))
     else:
