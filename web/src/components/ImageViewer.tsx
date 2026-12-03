@@ -14,7 +14,18 @@ export function ImageViewer({ src, alt, onClose }: { src: string; alt: string; o
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return createPortal(
-    <div className="image-viewer" role="dialog" aria-label={alt} onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="image-viewer"
+      role="dialog"
+      aria-label={alt}
+      // a portal's events still bubble up the React tree: without this, closing one opened from a tool's row would
+      // open or close that row too
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <img src={src} alt={alt} />
       <button className="image-viewer-x" onClick={onClose} aria-label="Close" data-tip="Close (Esc)" autoFocus>
         <X size={20} />

@@ -148,16 +148,41 @@ export const FILE_COMPONENTS: Components = {
     const { "data-path": spec, "data-solo": solo, ...rest } = props as typeof props & Marked;
     const plain = rest.href ? <a {...rest} target="_blank" rel="noreferrer" /> : <>{rest.children}</>; // a path in the prose has none
     if (!spec) return plain;
-    return solo ? <StandaloneMedia spec={spec} plain={plain}>{rest.children}</StandaloneMedia> : <FileLink spec={spec} plain={plain}>{rest.children}</FileLink>;
+    return solo ? (
+      <StandaloneMedia spec={spec} plain={plain}>
+        {rest.children}
+      </StandaloneMedia>
+    ) : (
+      <FileLink spec={spec} plain={plain}>
+        {rest.children}
+      </FileLink>
+    );
   },
   code: ({ node: _n, ...props }) => {
     const { "data-path": spec, "data-solo": solo, ...rest } = props as typeof props & Marked;
     const code = <code {...rest} />;
     if (!spec) return code;
-    return solo ? <StandaloneMedia spec={spec} plain={code}>{code}</StandaloneMedia> : <FileLink spec={spec} plain={code} code>{code}</FileLink>;
+    return solo ? (
+      <StandaloneMedia spec={spec} plain={code} code>
+        {code}
+      </StandaloneMedia>
+    ) : (
+      <FileLink spec={spec} plain={code} code>
+        {code}
+      </FileLink>
+    );
   },
   img: ({ node: _n, src, alt, ...rest }) => <MarkdownImg src={src} alt={alt ?? ""} rest={rest} />,
 };
+
+/** A URL's text as it was before percent-encoding (as written, if it doesn't decode). */
+function decoded(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
 
 /** What a path's file is shown as, once found: a picture or a video as such, the rest as the Markdown had it. */
 const foundKind = (hit: Found | null | undefined): "image" | "video" | null => {
@@ -170,7 +195,10 @@ const foundKind = (hit: Found | null | undefined): "image" | "video" | null => {
  *  and shown as a thumbnail, a tap enlarging it; a page's image (https:, data:) is shown as it is. */
 function MarkdownImg({ src, alt, rest }: { src?: string; alt: string; rest: Record<string, unknown> }) {
   const scope = useContext(Scope);
-  const ref = src && !/^([a-z][a-z\d+.-]*:|\/\/)/i.test(src) ? parseRef(src) : null;
+  // the Markdown renderer percent-encodes a source (`截图 1.png` -> `%E6%88%AA…%201.png`): the path as it is written
+  // decodes back, or there would be no file to find for a name not entirely of ASCII without a space
+  const path = src && !/^([a-z][a-z\d+.-]*:|\/\/)/i.test(src) ? decoded(src) : undefined;
+  const ref = path ? parseRef(path) : null;
   const hit = useFileHit(ref?.path);
   const kind = foundKind(hit);
   if (hit && scope && kind) {
@@ -327,12 +355,19 @@ function FileLink({ spec, plain, code, children }: { spec: string; plain: ReactN
 
 /** A path on a line of its own, for a picture or a video: shown as itself, a tap on a picture enlarging it. Anything
  *  else, or a path in the middle of a sentence, stays what FileLink makes of it. */
-function StandaloneMedia({ spec, plain, children }: { spec: string; plain: ReactNode; children: ReactNode }) {
+function StandaloneMedia({ spec, plain, code, children }: { spec: string; plain: ReactNode; code?: boolean; children: ReactNode }) {
   const scope = useContext(Scope);
   const ref = parseRef(spec);
   const hit = useFileHit(ref.path);
   const kind = ref.line || ref.column ? null : foundKind(hit);
-  if (!hit || !kind || !scope) return <FileLink spec={spec} plain={plain}>{children}</FileLink>;
+  // anything that isn't a picture or a video is the same link it was: a path in backticks keeps its code styling
+  if (!hit || !kind || !scope) {
+    return (
+      <FileLink spec={spec} plain={plain} code={code}>
+        {children}
+      </FileLink>
+    );
+  }
   const url = api.rawFileUrl(scope.pid, hit.path, hit.root);
   const name = basename(hit.path);
   return kind === "video" ? <ChatVideo key={url} src={url} name={name} /> : <ChatThumb key={url} src={url} alt={name} />;

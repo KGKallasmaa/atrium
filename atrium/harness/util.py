@@ -172,6 +172,9 @@ def parse_json_loose(text: str) -> dict[str, Any]:
 _SERVED_IMAGES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 
+_IMAGE_URLS: dict[str, str] = {}  # base64 -> its URL, once written: a long conversation is loaded again and again
+
+
 def inline_image_url(b64: str, mime: str, name: str) -> str | None:
     """A transcript's inline image as a URL the UI loads it from, as a composer attachment's: written once to the
     uploads folder, named after its content (the upload it was sent from, if there is one). As base64 in the
@@ -182,6 +185,9 @@ def inline_image_url(b64: str, mime: str, name: str) -> str | None:
     ext = _SERVED_IMAGES.get(mime)
     if not ext:
         return None
+    key = f"{mime}\n{b64}"
+    if (hit := _IMAGE_URLS.get(key)) and (UPLOADS_DIR / hit.rsplit("/", 1)[-1]).exists():
+        return hit
     try:
         data = base64.b64decode(b64, validate=True)
         sha = hashlib.sha1(data).hexdigest()[:12]  # as /api/uploads names them
@@ -192,7 +198,11 @@ def inline_image_url(b64: str, mime: str, name: str) -> str | None:
             tmp = UPLOADS_DIR / f".{sha}.{uuid.uuid4().hex}.tmp"
             tmp.write_bytes(data)
             tmp.replace(path)
-        return f"/api/uploads/{path.name}"
+        url = f"/api/uploads/{path.name}"
+        if len(_IMAGE_URLS) > 2048:  # a process's worth of sessions: the oldest go
+            _IMAGE_URLS.clear()
+        _IMAGE_URLS[key] = url
+        return url
     except (binascii.Error, ValueError, OSError):
         return None
 
