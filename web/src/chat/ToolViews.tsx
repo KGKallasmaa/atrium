@@ -8,6 +8,8 @@ import { ForkAt, Item } from "../api";
 import { useApp } from "../store";
 import { relTo, samePoint } from "../util";
 import { Markdown, Spinner } from "../components/ui";
+import { ToolMedia } from "../components/FileLinks";
+import { ChatThumb } from "../components/ChatMedia";
 
 type ToolItem = Extract<Item, { kind: "tool" }>;
 type ResultItem = Extract<Item, { kind: "tool_result" }>;
@@ -217,6 +219,19 @@ function Todos({ todos }: { todos: { content: string; status: string; activeForm
   );
 }
 
+/** The images a tool's result carried (a screenshot, a rendered page, a picture it viewed): thumbnails above what
+ *  the result printed. */
+function ResultImages({ images }: { images: { name: string; mime: string; url?: string | null }[] }) {
+  if (!images.length) return null;
+  return (
+    <div className="tool-images">
+      {images.map((a, i) => (
+        <ChatThumb key={i} src={a.url!} alt={a.name} />
+      ))}
+    </div>
+  );
+}
+
 function ToolDetail({ tool, result, cwd }: { tool: ToolItem; result?: ResultItem; cwd: string }) {
   const openFile = useApp((s) => s.openFile);
   const inp = tool.input || {};
@@ -319,6 +334,7 @@ export const ToolRow = memo(function ToolRow({ tool, result, cwd, running, at, o
         <span className="ico">{meta.icon}</span>
         <span className="label">{meta.label}</span>
         <span className="brief">{meta.brief}</span>
+        <ToolMedia path={tool.input?.file_path || tool.input?.path || tool.input?.output_path} cwd={cwd} />
         {openSub && (
           <button className="sub-link" title="Open the subagent's conversation" onClick={(e) => (e.stopPropagation(), openSub())}>
             Open <ArrowUpRight size={12} />
@@ -341,6 +357,7 @@ export const ToolRow = memo(function ToolRow({ tool, result, cwd, running, at, o
       </div>
       {open && (
         <div className="tool-body">
+          <ResultImages images={(result?.attachments ?? []).filter((a) => a.mime?.startsWith("image") && a.url)} />
           <ToolDetail tool={tool} result={result} cwd={cwd} />
           {fork && (
             <div className="tool-fork">

@@ -320,7 +320,7 @@ export type Item = (
   | { kind: "command_output"; id: string; text: string } // what a slash command printed
   | { kind: "thinking"; id: string; text: string; parent?: string }
   | { kind: "tool"; id: string; name: string; input: Record<string, any>; parent?: string }
-  | { kind: "tool_result"; id: string; content: string; is_error: boolean; parent?: string }
+  | { kind: "tool_result"; id: string; content: string; is_error: boolean; attachments?: Attachment[]; parent?: string }
   | {
       kind: "permission";
       id: string;

@@ -9,8 +9,9 @@ import type { Components } from "react-markdown";
 import { create } from "zustand";
 import { api } from "../api";
 import { useApp } from "../store";
-import { basename, clsx } from "../util";
+import { basename, clsx, previewKind } from "../util";
 import { socket } from "../ws";
+import { ChatThumb, ChatVideo } from "./ChatMedia";
 
 /** The conversation's project and agent directory, which its paths are taken from; none: nothing is linked. */
 const Scope = createContext<{ pid: string; cwd: string } | null>(null);
@@ -95,15 +96,19 @@ function bareRefs(text: string): [number, number][] {
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hName?: string; hProperties?: Record<string, unknown> } };
 const OPAQUE = new Set(["link", "linkReference", "code", "html", "definition", "image", "imageReference"]);
 
-const mark = (node: MdNode, spec: string) => void (node.data = { ...node.data, hProperties: { ...node.data?.hProperties, dataPath: spec } });
+const mark = (node: MdNode, spec: string, solo = false) =>
+  void (node.data = { ...node.data, hProperties: { ...node.data?.hProperties, dataPath: spec, ...(solo ? { dataSolo: "1" } : {}) } });
 
-function splitText(node: MdNode): MdNode[] {
+function splitText(node: MdNode, solo = false): MdNode[] {
   const text = node.value ?? "";
+  const refs = bareRefs(text);
+  // alone: the whole of what is written here is this one path (some blank space around it), nothing else
+  const alone = solo && refs.length === 1 && !text.slice(0, refs[0][0]).trim() && !text.slice(refs[0][1]).trim();
   const out: MdNode[] = [];
   let at = 0;
-  for (const [start, end] of bareRefs(text)) {
+  for (const [start, end] of refs) {
     if (start > at) out.push({ type: "text", value: text.slice(at, start) });
-    out.push({ type: "text", value: text.slice(start, end), data: { hName: "a", hProperties: { dataPath: text.slice(start, end) } } });
+    out.push({ type: "text", value: text.slice(start, end), data: { hName: "a", hProperties: { dataPath: text.slice(start, end), ...(alone ? { dataSolo: "1" } : {}) } } });
     at = end;
   }
   if (!out.length) return [node];
@@ -111,35 +116,72 @@ function splitText(node: MdNode): MdNode[] {
   return out;
 }
 
-function walk(node: MdNode) {
+/** Whether a paragraph holds this alone (some blank space around it): an agent writing a path on a line of its own
+ *  means the file itself, not a mention of it. */
+function onlyChild(node: MdNode, child: MdNode): boolean {
+  const kids = (node.children ?? []).filter((c) => !(c.type === "text" && !(c.value ?? "").trim()));
+  return kids.length === 1 && kids[0] === child;
+}
+
+function walk(node: MdNode, solo = false) {
   if (node.type === "inlineCode") {
     const spec = codeRef(node.value ?? "");
-    if (spec) mark(node, spec);
+    if (spec) mark(node, spec, solo);
   } else if (node.type === "link") {
     const spec = linkRef(node.url ?? "");
-    if (spec) mark(node, spec);
+    if (spec) mark(node, spec, solo);
   } else if (node.children && !OPAQUE.has(node.type)) {
-    node.children = node.children.flatMap((c) => (c.type === "text" ? splitText(c) : (walk(c), [c])));
+    node.children = node.children.flatMap((c) => {
+      const soloChild = node.type === "paragraph" && onlyChild(node, c);
+      return c.type === "text" ? splitText(c, soloChild) : (walk(c, soloChild), [c]);
+    });
   }
 }
 
 /** remark: puts a data-path on what may be a file (its <a> or <code>), for FILE_COMPONENTS to link it */
 export const remarkFileRefs = () => (tree: MdNode) => walk(tree);
 
-type Marked = { "data-path"?: string; children?: ReactNode };
+type Marked = { "data-path"?: string; "data-solo"?: string; children?: ReactNode };
 
 export const FILE_COMPONENTS: Components = {
   a: ({ node: _n, ...props }) => {
-    const { "data-path": spec, ...rest } = props as typeof props & Marked;
+    const { "data-path": spec, "data-solo": solo, ...rest } = props as typeof props & Marked;
     const plain = rest.href ? <a {...rest} target="_blank" rel="noreferrer" /> : <>{rest.children}</>; // a path in the prose has none
-    return spec ? <FileLink spec={spec} plain={plain}>{rest.children}</FileLink> : plain;
+    if (!spec) return plain;
+    return solo ? <StandaloneMedia spec={spec} plain={plain}>{rest.children}</StandaloneMedia> : <FileLink spec={spec} plain={plain}>{rest.children}</FileLink>;
   },
   code: ({ node: _n, ...props }) => {
-    const { "data-path": spec, ...rest } = props as typeof props & Marked;
+    const { "data-path": spec, "data-solo": solo, ...rest } = props as typeof props & Marked;
     const code = <code {...rest} />;
-    return spec ? <FileLink spec={spec} plain={code} code>{code}</FileLink> : code;
+    if (!spec) return code;
+    return solo ? <StandaloneMedia spec={spec} plain={code}>{code}</StandaloneMedia> : <FileLink spec={spec} plain={code} code>{code}</FileLink>;
   },
+  img: ({ node: _n, src, alt, ...rest }) => <MarkdownImg src={src} alt={alt ?? ""} rest={rest} />,
 };
+
+/** What a path's file is shown as, once found: a picture or a video as such, the rest as the Markdown had it. */
+const foundKind = (hit: Found | null | undefined): "image" | "video" | null => {
+  if (!hit) return null;
+  const kind = previewKind(hit.path);
+  return kind === "image" || kind === "video" ? kind : null;
+};
+
+/** An image the Markdown of a conversation holds. A path (or the URL of a file beside the text) is found as a file
+ *  and shown as a thumbnail, a tap enlarging it; a page's image (https:, data:) is shown as it is. */
+function MarkdownImg({ src, alt, rest }: { src?: string; alt: string; rest: Record<string, unknown> }) {
+  const scope = useContext(Scope);
+  const ref = src && !/^([a-z][a-z\d+.-]*:|\/\/)/i.test(src) ? parseRef(src) : null;
+  const hit = useFileHit(ref?.path);
+  const kind = foundKind(hit);
+  if (hit && scope && kind) {
+    const file = api.rawFileUrl(scope.pid, hit.path, hit.root);
+    const name = alt || basename(hit.path);
+    return kind === "video" ? <ChatVideo key={file} src={file} name={name} /> : <ChatThumb key={file} src={file} alt={name} />;
+  }
+  // not a picture or a video (or not found yet): the file's URL once it is found, the source as written until then
+  const url = (hit && scope && api.rawFileUrl(scope.pid, hit.path, hit.root)) || (ref && scope ? api.rawFileUrl(scope.pid, ref.path) : src);
+  return <img src={url} alt={alt} loading="lazy" {...rest} />;
+}
 
 // ---------------------------------------------------------------------------- which are files
 type Found = { root: string; path: string } | null; // root "": outside the project, path absolute
@@ -238,11 +280,11 @@ function recheck(prefix: string) {
 
 let pressed = [0, 0]; // where the last press on a file link began: a click that has moved since is a drag, selecting the path
 
-/** A path in a reply: a link once the server has found its file, as written until then (and if there is none). */
-function FileLink({ spec, plain, code, children }: { spec: string; plain: ReactNode; code?: boolean; children: ReactNode }) {
+/** The file a path names in this conversation, once the server has found it (null until then, and if there is none);
+ *  asked for here, once, and kept current as files change. */
+function useFileHit(path: string | undefined): Found | undefined {
   const scope = useContext(Scope);
-  const ref = parseRef(spec);
-  const key = scope ? `${scope.pid}\n${scope.cwd}\n${ref.path}` : "";
+  const key = scope && path ? `${scope.pid}\n${scope.cwd}\n${path}` : "";
   const hit = useFound((s) => (key ? s.found[key] : null));
   useEffect(() => {
     if (!key) return;
@@ -260,6 +302,14 @@ function FileLink({ spec, plain, code, children }: { spec: string; plain: ReactN
       else shown.delete(key);
     };
   }, [key]);
+  return hit;
+}
+
+/** A path in a reply: a link once the server has found its file, as written until then (and if there is none). On a line
+ *  of its own, a picture or a video is shown as that, as a file named in the chat's Markdown is. */
+function FileLink({ spec, plain, code, children }: { spec: string; plain: ReactNode; code?: boolean; children: ReactNode }) {
+  const ref = parseRef(spec);
+  const hit = useFileHit(ref.path);
   if (!hit) return <>{plain}</>;
   const open = () => useApp.getState().openFile(hit.path, hit.root, ref.line ? { line: ref.line, column: ref.column } : undefined);
   // no tabIndex: Chrome starts no text selection in a focusable element, and paths are copied out of replies
@@ -273,4 +323,30 @@ function FileLink({ spec, plain, code, children }: { spec: string; plain: ReactN
       {children}
     </a>
   );
+}
+
+/** A path on a line of its own, for a picture or a video: shown as itself, a tap on a picture enlarging it. Anything
+ *  else, or a path in the middle of a sentence, stays what FileLink makes of it. */
+function StandaloneMedia({ spec, plain, children }: { spec: string; plain: ReactNode; children: ReactNode }) {
+  const scope = useContext(Scope);
+  const ref = parseRef(spec);
+  const hit = useFileHit(ref.path);
+  const kind = ref.line || ref.column ? null : foundKind(hit);
+  if (!hit || !kind || !scope) return <FileLink spec={spec} plain={plain}>{children}</FileLink>;
+  const url = api.rawFileUrl(scope.pid, hit.path, hit.root);
+  const name = basename(hit.path);
+  return kind === "video" ? <ChatVideo key={url} src={url} name={name} /> : <ChatThumb key={url} src={url} alt={name} />;
+}
+
+/** A media path in a tool call's input (what it read, viewed or made), as a small picture in its row; null: not one. */
+export function ToolMedia({ path, cwd }: { path?: string | null; cwd: string }) {
+  const scope = useContext(Scope);
+  const kind = path ? previewKind(path) : null;
+  // the server takes a path relative to the agent's directory or an absolute one; both as they are
+  const rel = path && scope && kind === "image" && !/^([a-z][a-z\d+.-]*:|\/\/)/i.test(path)
+    ? (path.startsWith(cwd + "/") ? path.slice(cwd.length + 1) : path)
+    : null;
+  const hit = useFileHit(rel ?? undefined);
+  if (!hit || !scope) return null;
+  return <ChatThumb src={api.rawFileUrl(scope.pid, hit.path, hit.root)} alt={basename(hit.path)} sm />;
 }

@@ -270,6 +270,14 @@ def _image_attachment(block: dict[str, Any], idx: int) -> dict[str, Any]:
     return att
 
 
+def _result_attachments(content: Any) -> list[dict[str, Any]]:
+    """The images a tool's result carried (a screenshot, a rendered page, what it viewed), as attachments shown in
+    its row's body; a result that is text has none."""
+    if not isinstance(content, list):
+        return []
+    return [_image_attachment(b, i) for i, b in enumerate(b for b in content if isinstance(b, dict) and b.get("type") == "image")]
+
+
 def _tool_brief(name: str, inp: dict[str, Any]) -> str:
     if name.startswith(("mcp__board__", "mcp__atrium_board__")):
         keep = {k: v for k, v in inp.items() if k != "html"}
@@ -610,6 +618,8 @@ def live_message_items(msg: Any, tasks: dict[str, str | None] | None = None) -> 
             for i, b in enumerate(msg.content):
                 if isinstance(b, ToolResultBlock):
                     it = {"kind": "tool_result", "id": b.tool_use_id, "content": _clip(_block_text(b.content)), "is_error": bool(b.is_error)}
+                    if atts := _result_attachments(b.content):
+                        it["attachments"] = atts
                     if parent:
                         it["parent"] = parent
                     items.append(it)
@@ -705,14 +715,15 @@ def history_items(messages: list[Any], outputs: dict[str, list[tuple[str, str]]]
                     continue
                 t = b.get("type")
                 if t == "tool_result":
-                    items.append(
-                        {
-                            "kind": "tool_result",
-                            "id": b.get("tool_use_id"),
-                            "content": _clip(_block_text(b.get("content"))),
-                            "is_error": bool(b.get("is_error")),
-                        }
-                    )
+                    it = {
+                        "kind": "tool_result",
+                        "id": b.get("tool_use_id"),
+                        "content": _clip(_block_text(b.get("content"))),
+                        "is_error": bool(b.get("is_error")),
+                    }
+                    if atts := _result_attachments(b.get("content")):
+                        it["attachments"] = atts
+                    items.append(it)
                 elif t == "text" and b.get("text", "").strip() and (it := _user_text_item(f"{m.uuid}:{i}", b["text"])):
                     items.append(it)
         elif m.type == "assistant":

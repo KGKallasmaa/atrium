@@ -413,6 +413,8 @@ a { color: var(--accent-strong); }
 .tool-row .ico { color: var(--muted); display: inline-flex; flex: none; }
 .tool-row .label { font-weight: 600; flex: none; }
 .tool-row .brief { color: var(--muted); font-family: var(--font-mono); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-row .chat-thumb.sm { flex: none; margin: -2px 0; }
+.tool-images { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .tool-row .st { flex: none; display: inline-flex; }
 .tool-row .st.ok { color: var(--ok); }
 .tool-row .st.err { color: var(--err); }
@@ -562,6 +564,7 @@ a { color: var(--accent-strong); }
 .msg-attach-img { display: block; width: 120px; max-height: 120px; padding: 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: none; cursor: zoom-in; }
 .msg-attach-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .msg-attach-file { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; padding: 3px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
+.msg-attach-videos { flex: 1 1 100%; min-width: 0; }
 .composer-hint { max-width: 780px; margin: 6px auto 0; font-size: 11.5px; color: var(--faint); text-align: center; }
 .composer-hint.err { color: var(--err); }
 /* voice input (chat/Voice.tsx): the mic, sized like send beside it, and the strip over the bar while it works */
@@ -1089,6 +1092,17 @@ details.review-tool > summary::-webkit-details-marker { display: none; }
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
 }
 @media (hover: hover) { .image-viewer-x:hover { background: rgba(0, 0, 0, 0.8); } }
+/* what an agent names in the chat, shown where it is (components/ChatMedia.tsx): a picture as a thumbnail of one size,
+   a tap enlarging it; a video as a block that plays in place. Never wider than the chat's reading column. */
+.chat-thumb {
+  display: block; width: 120px; height: 120px; max-width: 100%; padding: 0; border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; background: var(--surface-2); cursor: zoom-in; flex: none;
+}
+/* (`.md img` comes later and sets height: auto; this is more specific, and holds inside the chat's Markdown too) */
+.chat-thumb img, .md .chat-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; max-width: none; }
+.chat-thumb.sm { width: 34px; height: 34px; border-radius: 7px; }
+.chat-video { display: block; width: 100%; max-width: 480px; max-height: 360px; margin: 4px 0 10px; border-radius: 10px; background: #000; }
+.md > .chat-video:last-child { margin-bottom: 0; }
 .modal { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); width: min(620px, calc(100vw - 40px)); max-height: calc(100vh - 80px); display: flex; flex-direction: column; overflow: hidden; }
 .modal.wide { width: min(820px, calc(100vw - 40px)); }
 .modal.xl { width: min(1180px, calc(100vw - 40px)); height: min(820px, calc(100vh - 60px)); }
@@ -1142,6 +1156,7 @@ details.review-tool > summary::-webkit-details-marker { display: none; }
 .toast a { color: inherit; font-weight: 600; }
 
 /* ---------------------------------------------------------------- markdown */
+.md img { max-width: 100%; height: auto; }
 .md > *:first-child { margin-top: 0; }
 .md > *:last-child { margin-bottom: 0; }
 .md p { margin: 0 0 0.75em; }

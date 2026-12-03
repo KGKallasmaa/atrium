@@ -11,6 +11,7 @@ import type { Workspace } from "../drafts";
 import { useApp } from "../store";
 import { clsx, relTo, shortPath } from "../util";
 import { ImageViewer, Popover, Spinner, useTip } from "../components/ui";
+import { ChatVideo } from "../components/ChatMedia";
 import { HarnessIcon, ModelIcon } from "../components/BrandIcons";
 
 export interface PendingUpload {
@@ -139,13 +140,22 @@ export function AttachButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** Attachments shown inside a sent user message: an image opens over the page. */
+/** Attachments shown inside a sent user message: an image opens over the page, a video plays where it is. */
 export function MessageAttachments({ items }: { items: Attachment[] }) {
   const [viewing, setViewing] = useState<Attachment | null>(null);
+  const videos = items.filter((a) => a.mime?.startsWith("video") && a.url);
+  const rest = items.filter((a) => !(a.mime?.startsWith("video") && a.url));
   return (
     <div className="msg-attachments">
       {viewing?.url && <ImageViewer src={viewing.url} alt={viewing.name} onClose={() => setViewing(null)} />}
-      {items.map((a, i) =>
+      {videos.length > 0 && (
+        <div className="msg-attach-videos">
+          {videos.map((a, i) => (
+            <ChatVideo key={i} src={a.url!} name={a.name} />
+          ))}
+        </div>
+      )}
+      {rest.map((a, i) =>
         a.mime?.startsWith("image") && a.url ? (
           <button key={i} className="msg-attach-img" onClick={() => setViewing(a)} aria-label={`View ${a.name}`} data-tip={a.path || a.name}>
             <img src={a.url} alt={a.name} />
