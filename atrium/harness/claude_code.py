@@ -502,7 +502,9 @@ class ClaudeLiveSession(LiveSession):
                         TERMINAL_COMMANDS.update(d["terminal_slash_commands"] or [])
                 if isinstance(msg, ResultMessage) and last:
                     self.emit(context_item(last, msg))  # ahead of the result, which saves it with the session
-                for item in live_message_items(msg, tasks):
+                # in a worker thread: a tool's result can carry a picture, decoded and written out here, and this loop
+                # carries every message of the turn
+                for item in await asyncio.to_thread(live_message_items, msg, tasks):
                     self.emit(item)
                 if isinstance(msg, ResultMessage):
                     self._set_state("waiting" if self._pending else "idle")

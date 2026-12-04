@@ -206,9 +206,10 @@ function MarkdownImg({ src, alt, rest }: { src?: string; alt: string; rest: Reco
     const name = alt || basename(hit.path);
     return kind === "video" ? <ChatVideo key={file} src={file} name={name} /> : <ChatThumb key={file} src={file} alt={name} />;
   }
-  // not a picture or a video (or not found yet): the file's URL once it is found, the source as written until then
-  const url = (hit && scope && api.rawFileUrl(scope.pid, hit.path, hit.root)) || (ref && scope ? api.rawFileUrl(scope.pid, ref.path) : src);
-  return <img src={url} alt={alt} loading="lazy" {...rest} />;
+  // a path in the conversation, before the server has said what it is: nothing yet, or a big guess would flash full
+  // size and shrink into a thumbnail a moment later. (A page's image, or a file that is no picture, is shown as written.)
+  if (ref && scope && hit === undefined) return null;
+  return <img src={src} alt={alt} loading="lazy" {...rest} />;
 }
 
 // ---------------------------------------------------------------------------- which are files
