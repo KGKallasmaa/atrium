@@ -172,7 +172,7 @@ def parse_json_loose(text: str) -> dict[str, Any]:
 _SERVED_IMAGES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 
-_IMAGE_URLS: dict[str, str] = {}  # base64 -> its URL, once written: a long conversation is loaded again and again
+_IMAGE_URLS: dict[str, str] = {}  # a hash of the image -> its URL, once written: conversations load again and again
 
 
 def inline_image_url(b64: str, mime: str, name: str) -> str | None:
@@ -185,7 +185,9 @@ def inline_image_url(b64: str, mime: str, name: str) -> str | None:
     ext = _SERVED_IMAGES.get(mime)
     if not ext:
         return None
-    key = f"{mime}\n{b64}"
+    # the key is a hash of the image as it is written (cheap: no decoding), so that a conversation loaded again,
+    # with the same images in it, finds the file it already wrote without decoding or hashing them once more
+    key = f"{mime}\n" + hashlib.sha1(b64.encode("ascii", "replace")).hexdigest()
     if (hit := _IMAGE_URLS.get(key)) and (UPLOADS_DIR / hit.rsplit("/", 1)[-1]).exists():
         return hit
     try:
@@ -199,7 +201,7 @@ def inline_image_url(b64: str, mime: str, name: str) -> str | None:
             tmp.write_bytes(data)
             tmp.replace(path)
         url = f"/api/uploads/{path.name}"
-        if len(_IMAGE_URLS) > 2048:  # a process's worth of sessions: the oldest go
+        if len(_IMAGE_URLS) >= 4096:  # a process's worth of conversations; each entry is a hash and a short URL
             _IMAGE_URLS.clear()
         _IMAGE_URLS[key] = url
         return url
