@@ -225,7 +225,7 @@ export const useApp = create<AppState>((set, get) => {
         get().refreshProject().catch(() => undefined); // its worktrees: one added or removed while the socket was down went unheard
         set((s) => ({ boardVersion: s.boardVersion + 1, gitVersion: s.gitVersion + 1, trackerVersion: s.trackerVersion + 1, terminalVersion: s.terminalVersion + 1 }));
       });
-      // the composer's toggle changed elsewhere (another page, the settings file): every page's shows it
+      // the composer's toggle changed on another page (its PATCH tells every page): this one's shows it too
       socket.subscribe("ui", (msg) => {
         if (msg.type !== "ui" || !get().meta) return;
         const key = String(msg.path || "").replace(/^ui\./, "");

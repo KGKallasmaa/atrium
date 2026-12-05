@@ -18,6 +18,7 @@ export interface Outgoing {
   command?: boolean; // one of the harness's slash commands, as far as the chat knows them
   move?: boolean; // the agent is moved first (its worktree was removed): until that is done, nothing else moves it
   edit?: string; // the message it replaces: until the server has gone back there, the chat shows what came before it
+  steer?: boolean; // sent into a running turn that keeps it (the harness's steer_in_turn): it will have no buttons
   sent?: number; // when the server took it (performance.now()): its item was on the stream by then
 }
 
@@ -74,12 +75,11 @@ export const sentAttachments = (uploads: Upload[]): Attachment[] => uploads.map(
 export interface Returns {
   error: (e: unknown) => void; // it failed (those after it don't go either: they come back too, without one)
   back?: () => boolean; // its own way back (a changed message: its editor); false, or none: the reply box
-  done?: () => void; // it went, but somewhere else than the chat (a queued message: the chat lists it in the queue)
 }
 
 interface Job extends Returns {
   o: Outgoing;
-  send: () => Promise<{ id?: string }>; // the answer names the id the message's item got
+  send: () => Promise<{ id?: string; queued?: boolean }>; // the answer names the id the message's item got, or that it waits
 }
 
 const queues = new Map<string, Job[]>();
@@ -103,9 +103,9 @@ async function pump(sid: string) {
       try {
         const got = await job.send();
         q.shift();
-        job.done?.();
-        // an item under another id (a server from before they were kept, or this one was taken) is shown as the server's
-        if (got?.id === job.o.id) useOutbox.getState().sent(sid, job.o.id);
+        // an item under another id (a server from before they were kept, or this one was taken) is shown as the server's;
+        // one waiting in the queue is listed there
+        if (got?.id === job.o.id && !got.queued) useOutbox.getState().sent(sid, job.o.id);
         else useOutbox.getState().drop(sid, [job.o.id]);
       } catch (e) {
         if (leaving) return; // the page goes, and its requests with it (one may have arrived): kept for the next (reclaim)

@@ -33,9 +33,11 @@ from typing import Any, Awaitable, Callable
 # when it was sent or made (epoch seconds). Live items get it as they arrive; history gives what
 # the transcript records.
 #
-#   user        {id, text, attachments?: [{name, path, mime, url?}], command?}
+#   user        {id, text, attachments?: [{name, path, mime, url?}], command?, steer?}
 #                                               ``command``: a slash command the harness ran rather
-#                                               than a prompt (no turn to fork from)
+#                                               than a prompt (no turn to fork from); ``steer``: sent
+#                                               into a running turn, which keeps it (``steer_in_turn``):
+#                                               nothing to go back to or fork from before it
 #   text        {id, text}                      assistant prose (markdown)
 #   command_output {id, text}                   what a slash command printed (markdown)
 #   thinking    {id, text}
@@ -287,6 +289,9 @@ class Harness(ABC):
     efforts: list[str] = []  # reasoning-effort levels when a model does not list its own
     can_fork: bool = True  # implements fork_point / fork_session
     can_edit: bool = False  # implements edit_point / rewind_session: a sent message can be changed
+    # a message sent while a turn runs (a steer) stays part of that turn, not a message of its own the conversation can
+    # go back to (edit, fork): the chat gets it as ``steer``
+    steer_in_turn: bool = False
     # set by the session manager: called with a project's directory when list_sessions would now find more there
     on_listing_changed: Callable[[str], None] | None = None
 
@@ -446,4 +451,5 @@ class Harness(ABC):
             "efforts": self.efforts,
             "can_fork": self.can_fork,
             "can_edit": self.can_edit,
+            "steer_in_turn": self.steer_in_turn,
         }

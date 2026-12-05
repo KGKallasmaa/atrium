@@ -68,6 +68,10 @@ export function toBlocks(items: Item[]): Block[] {
   return out;
 }
 
+/** One of the user's messages that the conversation can go back to: not a slash command, nor one sent into a running
+ *  turn that keeps it (`steer`). The harness counts these (`user_index`). */
+const isPrompt = (it: Item): it is UserItem => it.kind === "user" && !it.command && !it.steer;
+
 /** Where "fork from here" cuts before each user message (but the first): after the last item the
  *  harness produced before it — its id points into the transcript. Subagent steps don't count. */
 function forkPoints(items: Item[]): Map<string, ForkAt> {
@@ -75,7 +79,7 @@ function forkPoints(items: Item[]): Map<string, ForkAt> {
   let anchor: string | null = null;
   let n = 0;
   for (const it of items) {
-    if (it.kind === "user" && !it.command) {
+    if (isPrompt(it)) {
       if (n > 0) out.set(it.id, { anchor, user_index: n });
       n++;
     } else if ((it.kind === "text" || it.kind === "thinking" || it.kind === "tool") && !("parent" in it && it.parent)) {
@@ -91,7 +95,7 @@ function stepForkPoints(items: Item[]): Map<string, ForkAt> {
   const out = new Map<string, ForkAt>();
   let n = 0;
   for (const it of items) {
-    if (it.kind === "user" && !it.command) n++;
+    if (isPrompt(it)) n++;
     else if (n > 0 && (it.kind === "text" || it.kind === "tool") && !("parent" in it && it.parent)) {
       out.set(it.id, { anchor: it.id, user_index: n - 1, after: true });
     }
@@ -119,7 +123,7 @@ function editPoints(items: Item[]): Map<string, EditAt> {
   const out = new Map<string, EditAt>();
   let anchor: string | null = null;
   for (const it of items) {
-    if (it.kind === "user" && !it.command) {
+    if (isPrompt(it)) {
       out.set(it.id, { item: it.id, anchor, user_index: out.size });
     } else if (
       ((it.kind === "text" || it.kind === "thinking" || it.kind === "tool") && !("parent" in it && it.parent)) ||
@@ -661,7 +665,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
   // changing a message: the one being changed, if any, and what was written in its place last time if that didn't go
   const canEdit = !!editable && !!harness?.can_edit;
   const edits = useMemo(() => (canEdit ? editPoints(items) : null), [items, canEdit]);
-  const hasUser = useMemo(() => items.some((it) => it.kind === "user" && !it.command), [items]); // the first one can't be forked from
+  const hasUser = useMemo(() => items.some(isPrompt), [items]); // the first one can't be forked from
   const [editing, setEditing] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{ text: string; uploads: Upload[] } | null>(null);
   const openEditor = useCallback((id: string | null) => {
@@ -678,6 +682,28 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
     setHandoffTarget(null);
     openEditor(null);
   }, [sid, openEditor]);
+  // queued messages taken back (×, Stop, an edit): their text and files go to the reply box again, ahead of what is there
+  const restore = useCallback(
+    (msgs: { text: string; attachments?: Queued["attachments"] }[]) => {
+      if (!msgs.length) return;
+      const files = msgs.flatMap((m) => m.attachments ?? []);
+      updateReply(sid, (d) => ({
+        text: [...msgs.map((m) => m.text), d.text].filter(Boolean).join("\n\n"),
+        attachments: [...pendingUploads(files.map((a) => ({ id: (a.path || a.name).split("/").pop()!, name: a.name, path: a.path || "", mime: a.mime, size: 0, url: a.url || "" }))), ...d.attachments],
+      }));
+      if (here.current === sid) inputRef.current?.focus();
+    },
+    [sid, updateReply],
+  );
+  // ... and said so, when Stop or an edit gave them back
+  const giveBack = useCallback(
+    (msgs: Queued[] | undefined) => {
+      if (!msgs?.length) return;
+      restore(msgs);
+      toast(`${msgs.length === 1 ? "The queued message is" : `${msgs.length} queued messages are`} back in the reply box`, "info");
+    },
+    [restore, toast],
+  );
   // for a change that failed: whether its message is still there to change again, and nothing else is being changed
   const now = useRef({ items: st.items, editing });
   useLayoutEffect(() => void (now.current = { items: st.items, editing }));
@@ -686,7 +712,12 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
       stick.current = true;
       openEditor(null);
       const id = newMessageId();
-      post(sid, { id, text, uploads, edit: it.id }, () => api.editMessage(pid, sid, at, text, uploads.map((u) => u.id), id), {
+      const change = async () => {
+        const r = await api.editMessage(pid, sid, at, text, uploads.map((u) => u.id), id);
+        giveBack(r.back); // (they were written for the conversation it dropped)
+        return r;
+      };
+      post(sid, { id, text, uploads, edit: it.id }, change, {
         error: (e) => toast(errorText(e), "error"),
         // its editor again, if its message is still there and nothing else is being changed (else the reply box)
         back: () => {
@@ -698,7 +729,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
         },
       });
     },
-    [pid, sid, toast, openEditor],
+    [pid, sid, toast, openEditor, giveBack],
   );
   const editor = useCallback(
     (it: UserItem, at: EditAt) => (
@@ -706,13 +737,13 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
         text={it.text}
         attachments={it.attachments ?? []}
         draft={editDraft}
-        later={(edits?.size ?? 0) - at.user_index - 1}
+        later={items.slice(items.indexOf(it) + 1).filter((x) => x.kind === "user" && !x.command).length} // (the steers too)
         running={running}
         onClose={() => openEditor(null)}
         onSend={(text, uploads) => sendEdit(it, at, text, uploads)}
       />
     ),
-    [edits, running, editDraft, openEditor, sendEdit],
+    [items, running, editDraft, openEditor, sendEdit],
   );
   const gone = !!row?.workspace_gone;
   // a message on its way moves the agent: what is sent meanwhile goes after it, where it went (and the pick stays until then)
@@ -745,7 +776,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
     att.clear();
     post(
       sid,
-      { id, text: t, uploads, command, move: !!move },
+      { id, text: t, uploads, command, move: !!move, steer: running && !queue && !command && !!harness?.steer_in_turn },
       async () => {
         if (move) {
           await api.moveSession(pid, sid, move);
@@ -753,27 +784,13 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
           await refreshSessions(); // its row no longer says gone: the pick has done its job
           if (here.current === sid) setWs(null);
         }
-        return api.send(pid, sid, t, uploads.map((u) => u.id), id, queue);
+        return api.send(pid, sid, t, uploads.map((u) => u.id), id, queue); // (waiting: listed with the queued ones, outbox)
       },
-      {
-        error: (e) => toast(errorText(e), "error"),
-        // it's waiting in the queue now: the chat lists it there, with its attachments
-        done: queue ? () => useOutbox.getState().drop(sid, [id]) : undefined,
-      },
+      { error: (e) => toast(errorText(e), "error") },
     );
     if (!matchMedia("(pointer: coarse)").matches) inputRef.current?.focus(); // a finger that tapped send put the keyboard away
   };
 
-  // queued messages taken back (×, or Stop): their text and files go to the reply box again, ahead of what is there
-  const restore = (msgs: { text: string; attachments?: Queued["attachments"] }[]) => {
-    if (!msgs.length) return;
-    const files = msgs.flatMap((m) => m.attachments ?? []);
-    updateReply(sid, (d) => ({
-      text: [...msgs.map((m) => m.text), d.text].filter(Boolean).join("\n\n"),
-      attachments: [...pendingUploads(files.map((a) => ({ id: (a.path || a.name).split("/").pop()!, name: a.name, path: a.path || "", mime: a.mime, size: 0, url: a.url || "" }))), ...d.attachments],
-    }));
-    inputRef.current?.focus();
-  };
   const takeBack = async (m: Queued) => {
     try {
       restore([await api.unqueue(pid, sid, m.id)]);
@@ -783,7 +800,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
   };
   const stop = () =>
     void api.interrupt(pid, sid).then(
-      (r) => r.queued?.length && (restore(r.queued), toast(`${r.queued.length === 1 ? "The queued message is" : `${r.queued.length} queued messages are`} back in the reply box`, "info")),
+      (r) => giveBack(r.back),
       (e) => toast(errorText(e), "error"),
     );
 
@@ -872,13 +889,12 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
               steps={steps} onForkStep={onForkStep} edits={edits} editing={editing} onEdit={openEditor} editor={editor}
             />
             {shown.map((o, k) => {
-              // the buttons it will have: not a slash command's, nor a fork from the message that opens the conversation
+              // the buttons it will have: not a slash command's, nor a steer's, nor a fork from the message that opens
+              // the conversation
               const opens = !hasUser && shown.slice(0, k).every((x) => x.command);
-              return <OutgoingMessage key={o.id} o={o} fork={!!forks && !o.command && !opens} edit={!!edits && !o.command} />;
+              const back = !o.command && !o.steer;
+              return <OutgoingMessage key={o.id} o={o} fork={!!forks && back && !opens} edit={!!edits && back} />;
             })}
-            {queued.map((m) => (
-              <QueuedMessage key={m.id} m={m} onTakeBack={() => void takeBack(m)} />
-            ))}
             {streaming && (
               <div className="msg-text stream-cursor">
                 <StreamingMarkdown text={streaming} />
@@ -889,7 +905,11 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
                 <PermissionCard key={p.id} perm={p} cwd={cwd} onDecide={(d) => decide(p, d)} />
               ))}
             </FileLinks>
-            {(running || shown.length > 0 || queued.length > 0) && !streaming && pendingList.length === 0 && (
+            {/* (after what the turn shows: they go once it ends) */}
+            {queued.map((m) => (
+              <QueuedMessage key={m.id} m={m} onTakeBack={() => void takeBack(m)} />
+            ))}
+            {(running || shown.length > 0) && !streaming && pendingList.length === 0 && (
               <div className="working-line">
                 <span className="spark">
                   <Sparkle size={15} fill="currentColor" />

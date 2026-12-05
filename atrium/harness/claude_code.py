@@ -77,6 +77,7 @@ TASK_STATUS = {"completed": "done", "failed": "failed", "stopped": "stopped", "k
 SUBAGENT_STALE = 300  # a subagent mid-turn whose transcript sat still this long (seconds) is presumed stopped
 SYNTHETIC = "<synthetic>"  # the model of messages the CLI writes itself (slash command output, API errors)
 NO_RESPONSE = "No response requested."  # what the CLI answers itself to a conversation resumed after a tool result (a fork's, cut there)
+STEER_EDIT = "That message was sent into a running turn, which Claude Code keeps it in: edit the message that started the turn"
 SLASH_RE = re.compile(r"/([^\s/]+)(?:\s+(.*))?", re.S)  # "/name args"
 # /clear (aliases /reset, /new) switches the CLI to a new session id that Atrium wouldn't follow
 RESET_COMMANDS = {"clear", "reset", "new"}
@@ -824,6 +825,7 @@ class ClaudeCodeHarness(Harness):
     ]
     efforts = EFFORTS
     can_edit = True
+    steer_in_turn = True  # the CLI keeps a steer in the turn (a ``queued_command`` attachment), not as a prompt
 
     def __init__(self) -> None:
         self._subagent_cache: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}  # path -> (signature, scan)
@@ -1516,28 +1518,31 @@ def _is_steer(entry: dict[str, Any]) -> bool:
 
 def _steered_in(items: list[Item], entries: list[dict[str, Any]], times: dict[str, float | None]) -> list[Item]:
     """Put back the messages the user sent into a running turn (a steer): the CLI records them as ``queued_command``
-    attachments, and the SDK's conversations leave attachments out. The CLI writes one when the turn next calls the
-    model, not when it was sent: each goes before the first item made after it was sent (the transcript's times), as the
-    chat showed it then; an entry with no time goes where its place in the file says."""
+    attachments, and the SDK's conversations leave attachments out. Those of the conversation it resumes only (on the
+    way back from its newest message: not before a compaction, nor on a branch an edit replaced). The CLI writes one
+    when the turn next calls the model, not when it was sent: each goes before the first item made after it was sent
+    (the transcript's times), as the chat showed it then; an entry with no time goes where its place in the file says.
+    Each is ``steer``: part of its turn, it has nothing of its own to go back to (``_edit_point``)."""
     steers = [e for e in entries if _is_steer(e)]
+    if steers:
+        on = _chain(entries)
+        steers = [e for e in steers if e.get("uuid") in on]
     if not steers:
         return items
     order = {e["uuid"]: i for i, e in enumerate(entries) if isinstance(e.get("uuid"), str)}
     out = list(items)
-    shift = 0
-    for e in sorted(steers, key=lambda e: order.get(e.get("uuid") or "", -1)):
+    for e in sorted(steers, key=lambda e: order[e["uuid"]]):
         it = _user_text_item(e["uuid"], str((e.get("attachment") or {}).get("prompt") or ""))
         if it is None:
             continue
-        when = times.get(e["uuid"] or "")
+        it["steer"] = True
+        when = times.get(e["uuid"])
         if when:
             it["ts"] = when
             n = next((i for i, x in enumerate(out) if x.get("ts") and x["ts"] > when), len(out))
-        else:  # no time: before the first item made from an entry written after it
-            pos = order.get(e.get("uuid") or "", -1)
-            n = next((i for i, x in enumerate(out) if (order.get(str(x.get("id") or "").split(":", 1)[0]) or -1) > pos), len(out))
-        out.insert(n + (shift if not when else 0), it)
-        shift += 1
+        else:  # no time: before the first item made from an entry written after it (the steers put back so far too)
+            n = next((i for i, x in enumerate(out) if order.get(str(x.get("id") or "").split(":", 1)[0], -1) > order[e["uuid"]]), len(out))
+        out.insert(n, it)
     return out
 
 
@@ -1642,18 +1647,25 @@ def _find_entry(entries: list[dict[str, Any]], anchor: str) -> int | None:
     return found
 
 
+def _chain(entries: list[dict[str, Any]]) -> set[str]:
+    """The uuids of the conversation Claude Code resumes from ``entries`` (as ``_resumed`` gives them): the way back
+    from its newest message."""
+    by_uuid = {e["uuid"]: e for e in entries if isinstance(e.get("uuid"), str)}
+    cur = next((e for e in reversed(entries) if e.get("type") in ("user", "assistant") and not e.get("isMeta") and not e.get("isSidechain")), None)
+    on: set[str] = set()
+    while cur and cur["uuid"] not in on:
+        on.add(cur["uuid"])
+        cur = by_uuid.get(cur.get("parentUuid") or "")
+    return on
+
+
 def _branch(path: Path) -> tuple[list[dict[str, Any]], list[int], list[int]]:
     """A transcript's entries as Claude Code resumes them, in file order; where the entries of the
     conversation it resumes are among them, the ones on the way back from its newest message; and
     which of those are prompts. (An edit leaves the conversation it replaced in the file: a branch
     that ends earlier.)"""
     entries, _ = _resumed([e for e in _transcript_entries(path) if not e.get("isSidechain")])
-    by_uuid = {e["uuid"]: e for e in entries}
-    cur = next((e for e in reversed(entries) if e.get("type") in ("user", "assistant") and not e.get("isMeta")), None)
-    on: set[str] = set()
-    while cur and cur["uuid"] not in on:
-        on.add(cur["uuid"])
-        cur = by_uuid.get(cur.get("parentUuid") or "")
+    on = _chain(entries)
     chain = [i for i, e in enumerate(entries) if e["uuid"] in on]
     return entries, chain, [i for i in chain if _is_prompt(entries[i])]
 
@@ -1797,8 +1809,10 @@ def _response_entry(entries: list[dict[str, Any]], anchor: str) -> int | None:
 
 
 def _edit_point(path: Path, item: str | None, anchor: str | None, user_index: int) -> ForkPoint:
-    entries, _chain, prompts = _branch(path)
+    entries, chain, prompts = _branch(path)
     key = (item or "").split(":", 1)[0]  # "<uuid>" or "<uuid>:<block>"; sent live, the message has an id of Atrium's
+    if any(entries[i]["uuid"] == key and _is_steer(entries[i]) for i in chain):
+        raise ValueError(STEER_EDIT)
     target = next((i for i in prompts if entries[i]["uuid"] == key), None)
     if target is None and anchor:
         at = _find_entry(entries, anchor)

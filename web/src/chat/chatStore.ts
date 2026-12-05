@@ -214,12 +214,12 @@ function load(s: Slot): Promise<void> {
     .then((snap) => {
       if (n !== s.loads || slots.get(s.key) !== s) return; // asked for again since, or dropped
       const buffer = s.buffer;
-      const st = applyAll(empty(), [...snap.items, ...buffer]);
+      // (the queue as the snapshot has it, unless one heard meanwhile is newer)
+      const st = applyAll({ ...empty(), queued: snap.queued ?? [] }, [...snap.items, ...buffer]);
       // drop permissions the server no longer considers pending
       const pend = new Set(snap.pending);
       st.pending = Object.fromEntries(Object.entries(st.pending).filter(([k]) => pend.has(k) || buffer.some((b) => b.kind === "permission" && b.id === k)));
       st.state = snap.live ? snap.state : null;
-      st.queued = snap.queued ?? [];
       if (!st.model && snap.settings?.model) st.model = snap.settings.model;
       s.ready = true;
       s.failed = false;

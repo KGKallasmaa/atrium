@@ -1681,7 +1681,6 @@ class AntigravityLiveSession(LiveSession):
         self._queue: list[Any] = []  # messages to run as turns of their own once the turn ends
         self._receiving = False  # the turn's steps are being read: a message sent now steers it
         self._steering: list[Any] = []  # messages sent into the turn that the runtime hasn't shown yet
-        self._steered = 0.0  # when the last of them was sent (time.monotonic)
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._remembered: set[str] = set()  # approvals the user gave for the rest of the session
         self._shown: set[str] = set()  # finished text steps already emitted
@@ -1878,15 +1877,15 @@ class AntigravityLiveSession(LiveSession):
             conv = self._agent.conversation
             await conv.send(content)
             self._receiving = True
-            step = await self._receive(conv)
-            # A message sent as the turn ended starts a run of its own in the runtime, which the turn reads on. Wait
-            # ``STEER_WAIT`` at most for it to start; one the runtime takes is seen here even if it started late.
+            await self._receive(conv)
+            # A message sent as the turn ended starts a run of its own in the runtime, which the turn reads on: the
+            # runtime says it runs before it shows the message, so the read that shows it lasts to that run's end.
+            # Wait ``STEER_WAIT`` at most for the next run to start, from the end of the last one read.
             deadline = time.monotonic() + STEER_WAIT
             while self._steering and not self._closed and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
-                step = await self._receive(conv)  # (returns at once while the runtime has nothing to show)
-                if step and step.status == StepStatus.ACTIVE:
-                    break  # it runs them now: receive_steps waits for that run to end
+                if await self._receive(conv) is not None:  # (at once while the runtime is idle, with nothing)
+                    deadline = time.monotonic() + STEER_WAIT
         except types.AntigravityCancelledError:
             subtype = "interrupted"
             self.emit({"kind": "system", "id": f"interrupted-{uuid.uuid4().hex[:8]}", "subtype": "interrupted", "text": "Interrupted"})
@@ -1918,7 +1917,7 @@ class AntigravityLiveSession(LiveSession):
             self._set_state("error")  # the runtime is gone: the next message starts a new one
 
     async def _receive(self, conv: Any) -> Any:
-        """Show the turn's steps until the runtime is idle; the last one read."""
+        """Show the turn's steps until the runtime is idle; the last one read (None: there was none)."""
         last = None
         async for step in conv.receive_steps():
             last = step
@@ -1940,7 +1939,6 @@ class AntigravityLiveSession(LiveSession):
             return False
         parts = [to_proto_input_content(c) for c in content]
         self._steering.append(content)  # (before it goes: the runtime may show it before this returns)
-        self._steered = time.monotonic()
         try:
             await put(localharness_pb2.InputEvent(user_input=localharness_pb2.UserInput(parts=parts)))
         except Exception as e:

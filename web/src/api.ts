@@ -22,6 +22,7 @@ export interface Harness {
   config_effort?: string | null;
   can_fork?: boolean; // false: its sessions can't be forked
   can_edit?: boolean; // a message already sent can be changed, the conversation going back to it (Claude Code, Codex)
+  steer_in_turn?: boolean; // a message sent while a turn runs stays part of it: no going back to it (Claude Code)
 }
 
 /** A slash command the composer offers: the harness's built-ins, custom commands, skills… or Atrium's own. */
@@ -316,7 +317,8 @@ export type ForkFiles = "fork-point" | "turn" | "current" | "committed";
 
 /** A chat item; `ts`: when it was sent or made (epoch seconds), when known (Codex records it per turn only). */
 export type Item = (
-  | { kind: "user"; id: string; text: string; attachments?: Attachment[]; command?: boolean } // command: a slash command, not a prompt
+  // command: a slash command, not a prompt; steer: sent into a running turn, which keeps it (nothing to go back to or fork from)
+  | { kind: "user"; id: string; text: string; attachments?: Attachment[]; command?: boolean; steer?: boolean }
   | { kind: "text"; id: string; text: string }
   | { kind: "command_output"; id: string; text: string } // what a slash command printed
   | { kind: "thinking"; id: string; text: string; parent?: string }
@@ -805,18 +807,20 @@ export const api = {
     ),
   commands: (pid: string, where: { sid?: string; harness?: string; cwd?: string }) => req<SlashCommand[]>("GET", `/api/p/${pid}/commands${q(where)}`),
   /** `id`: the chat item's id the message gets (outbox), else the server makes one; the answer's is the one it got.
-   *  `queue`: it waits for the running turn to end instead of steering it (settings ui.steer off). */
+   *  `queue`: it waits for the running turn to end instead of steering it (settings ui.steer off); the answer's
+   *  `queued`: it waits (one was waiting ahead of it, or `queue`), listed with the queued messages. */
   send: (pid: string, sid: string, text: string, attachments: string[] = [], id?: string, queue?: boolean) =>
-    req<{ ok: boolean; id?: string }>("POST", `/api/p/${pid}/sessions/${sid}/send`, { text, attachments, id, queue }),
+    req<{ ok: boolean; id?: string; queued?: boolean }>("POST", `/api/p/${pid}/sessions/${sid}/send`, { text, attachments, id, queue }),
   /** Take a queued message off the queue before the agent gets it: what it was comes back, to write again. */
   unqueue: (pid: string, sid: string, id: string) =>
     req<{ ok: boolean; text: string; attachments: Attachment[] }>("DELETE", `/api/p/${pid}/sessions/${sid}/queue/${encodeURIComponent(id)}`),
-  /** Change a message already sent: the conversation goes back to just before it and carries on with this one. */
+  /** Change a message already sent: the conversation goes back to just before it and carries on with this one. `back`:
+   *  the messages that were queued, taken off the queue (written for what is dropped: back to the reply box). */
   editMessage: (pid: string, sid: string, at: EditAt, text: string, attachments: string[] = [], id?: string) =>
-    req<{ ok: boolean; id?: string }>("POST", `/api/p/${pid}/sessions/${sid}/edit`, { at, text, attachments, id }),
+    req<{ ok: boolean; id?: string; back?: Queued[] }>("POST", `/api/p/${pid}/sessions/${sid}/edit`, { at, text, attachments, id }),
   attach: (pid: string, sid: string) => req("POST", `/api/p/${pid}/sessions/${sid}/attach`, {}),
-  /** Stop the turn; `queued`: the messages that waited for its end, taken off the queue (back to the reply box). */
-  interrupt: (pid: string, sid: string) => req<{ ok: boolean; queued?: Queued[] }>("POST", `/api/p/${pid}/sessions/${sid}/interrupt`),
+  /** Stop the turn; `back`: the messages that waited for its end, taken off the queue (back to the reply box). */
+  interrupt: (pid: string, sid: string) => req<{ ok: boolean; back?: Queued[] }>("POST", `/api/p/${pid}/sessions/${sid}/interrupt`),
   setMode: (pid: string, sid: string, mode: string) => req("POST", `/api/p/${pid}/sessions/${sid}/mode`, { mode }),
   setModel: (pid: string, sid: string, model: string) => req("POST", `/api/p/${pid}/sessions/${sid}/model`, { model }),
   setEffort: (pid: string, sid: string, effort: string) => req("POST", `/api/p/${pid}/sessions/${sid}/effort`, { effort }),
