@@ -1,13 +1,16 @@
 // Settings = the real config files, edited raw: Atrium's settings.json next to each
 // harness's own (~/.claude/settings.json, ~/.codex/config.toml, ~/.gemini/antigravity-cli/settings.json,
-// ~/.grok/config.toml, project-level overrides).
+// ~/.grok/config.toml, project-level overrides). And one form: the model providers (./ProvidersForm).
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, Copy, FileCog, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, Copy, FileCog, RotateCcw, Server } from "lucide-react";
 import { api, ConfigFileData, ConfigFileInfo } from "../api";
 import { useAppState } from "../store";
 import { clsx, shortPath } from "../util";
 import { Modal, Spinner } from "./ui";
 import { CodeEditor } from "./LazyEditors";
+import { useProvidersForm } from "./ProvidersForm";
+
+const PROVIDERS = "providers"; // the form's page among the files
 
 const GROUPS: { harness: string; label: string }[] = [
   { harness: "atrium", label: "Atrium" },
@@ -29,9 +32,10 @@ function localError(file: ConfigFileInfo, text: string): string | null {
 }
 
 export function SettingsDialog() {
-  const { setSettingsOpen, toast, project, refreshMeta } = useAppState("setSettingsOpen", "toast", "project", "refreshMeta");
+  const { setSettingsOpen, settingsOpen, toast, project, refreshMeta } = useAppState("setSettingsOpen", "settingsOpen", "toast", "project", "refreshMeta");
   const [files, setFiles] = useState<ConfigFileInfo[]>([]);
-  const [active, setActive] = useState<string>("atrium");
+  const [active, setActive] = useState<string>(typeof settingsOpen === "string" ? settingsOpen : "atrium");
+  const providers = useProvidersForm();
   const [data, setData] = useState<ConfigFileData | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -57,7 +61,7 @@ export function SettingsDialog() {
     [pid, toast],
   );
   useEffect(() => {
-    void load(active);
+    if (active !== PROVIDERS) void load(active);
   }, [active, load]);
 
   const original = data ? data.content || (data.language === "json" ? "{\n  \n}\n" : "") : "";
@@ -67,11 +71,12 @@ export function SettingsDialog() {
 
   const select = (id: string) => {
     if (id === active) return;
-    if (dirty && !confirm("Discard unsaved changes to this file?")) return;
+    if (active === PROVIDERS ? providers.dirty && !confirm("Discard unsaved changes to the model providers?") : dirty && !confirm("Discard unsaved changes to this file?"))
+      return;
     setActive(id);
   };
   const close = () => {
-    if (dirty && !confirm("Discard unsaved changes?")) return;
+    if ((dirty || providers.dirty) && !confirm("Discard unsaved changes?")) return;
     setSettingsOpen(false);
   };
 
@@ -104,7 +109,7 @@ export function SettingsDialog() {
       bodyClass="settings-body"
       onClose={close}
       footer={
-        <>
+        active === PROVIDERS ? providers.footer : <>
           <span className={clsx("settings-status grow", error && "err")}>
             {error ? (
               <>
@@ -135,6 +140,16 @@ export function SettingsDialog() {
         {grouped.map((g) => (
           <div key={g.harness}>
             <div className="section-label">{g.label}</div>
+            {g.harness === "atrium" && (
+              <button className={clsx("settings-file", active === PROVIDERS && "active")} onClick={() => select(PROVIDERS)}>
+                <Server size={14} className="muted" />
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div className="ellipsis">Model providers</div>
+                  <div className="d ellipsis">URLs and keys: the model picker's models</div>
+                </div>
+                {active === PROVIDERS && providers.dirty && <span className="dirty-dot" />}
+              </button>
+            )}
             {g.files.map((f) => (
               <button key={f.id} className={clsx("settings-file", f.id === active && "active")} onClick={() => select(f.id)} title={f.path}>
                 <FileCog size={14} className="muted" />
@@ -151,7 +166,7 @@ export function SettingsDialog() {
           </div>
         ))}
       </div>
-      <div className="settings-editor">
+      {active === PROVIDERS ? providers.view : <div className="settings-editor">
         {file && (
           <div className="settings-head">
             <div className="row" style={{ gap: 8 }}>
@@ -178,7 +193,7 @@ export function SettingsDialog() {
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </Modal>
   );
 }

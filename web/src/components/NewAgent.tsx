@@ -6,7 +6,7 @@ import { EMPTY_DRAFT, NewAgentDraft, Workspace, useDrafts } from "../drafts";
 import { clsx } from "../util";
 import { Popover, Spinner } from "./ui";
 import {
-  AttachButton, AttachmentTray, EffortPicker, HarnessPicker, ModelChip, NewWorktreeFields, PendingUpload, PermissionPicker, ProjectDirChip, WorkspaceMenu, WorkspacePickChip,
+  AttachButton, AttachmentTray, EffortPicker, HarnessPicker, ModelPicker, NewWorktreeFields, PendingUpload, PermissionPicker, ProjectDirChip, WorkspaceMenu, WorkspacePickChip,
   effortOptions, useAttachments, useChatFloor, workspaceLabel,
 } from "../chat/Composer";
 import { mergeCommands, useSlashCommands, useSlashMenu } from "../chat/SlashMenu";
@@ -153,7 +153,7 @@ export function NewAgent() {
             {meta.harnesses.length > 1 && (
               <HarnessPicker harnesses={meta.harnesses} value={harness.id} onChange={(id) => patch({ harness: id, mode: undefined, model: undefined, effort: undefined })} />
             )}
-            <ModelChip harness={harness} model={model || harness.config_model} />
+            <ModelPicker harness={harness} value={draft.model ?? ""} base={defaults.model || harness.config_model} onChange={(m) => patch({ model: m })} />
             </div>
             <div className="bar-end">
               <EffortPicker efforts={efforts} value={effort} base={baseEffort} onChange={(effort) => patch({ effort })} />

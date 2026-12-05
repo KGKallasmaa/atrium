@@ -12,7 +12,7 @@ import { FileLinks } from "../components/FileLinks";
 import { BoardToolRow, PermissionCard, PublishTime, ToolRow, isBoardTool, publishTimes, useOpenSubagent } from "./ToolViews";
 import { ReviewToolBlock, isReviewTool } from "./ReviewCards";
 import {
-  AttachButton, AttachmentTray, ContextRing, EffortPicker, HarnessChip, HarnessPicker, MessageAttachments, ModelChip, NewWorktreeFields, PendingUpload, PermissionPicker,
+  AttachButton, AttachmentTray, ContextRing, EffortPicker, HarnessChip, HarnessPicker, MessageAttachments, ModelChip, ModelPicker, NewWorktreeFields, PendingUpload, PermissionPicker,
   WorkspaceChip, effortOptions, useAttachments, useChatFloor,
 } from "./Composer";
 import { mergeCommands, useAtriumCommands, useSlashCommands, useSlashMenu } from "./SlashMenu";
@@ -846,10 +846,24 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
     }
   };
 
+  // from the next message on ("" = the config's); what the agent reported running until then is no longer what it runs
+  const setModel = async (model: string) => {
+    try {
+      await api.setModel(pid, sid, model);
+      setSettings((x) => ({ ...x, model }));
+      setSt((s) => ({ ...s, model: null }));
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+  };
+
   // detached sessions: show what the next attach will use (session settings, else the harness defaults)
   const defaults = meta?.settings.harnesses?.[harness?.id ?? ""] ?? {};
   const shownMode = st.mode || settings.mode || defaults.permission_mode || "";
-  const shownModel = st.model || settings.model || defaults.model || harness?.config_model || "";
+  const shownModel = settings.model || st.model || defaults.model || harness?.config_model || "";
+  const pickModel = forkable && !modeLocked && (row?.role ?? "worker") === "worker"; // (the Git and Review agents' is their settings')
+  // what Default runs: as the agent reported it while nothing is picked, else as the settings say
+  const defaultModel = (!settings.model && st.model) || defaults.model || harness?.config_model;
   const efforts = effortOptions(harness, shownModel || null);
   const baseEffort = defaults.effort || st.effort || harness?.config_effort; // in effect while no effort is picked
   // slash commands: Atrium's own in an agent's chat, then the harness's
@@ -967,7 +981,9 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
               <HarnessPicker harnesses={meta!.harnesses} value={harness.id} disabled={handoffBlocked}
                 hint={gone ? "Choose a workspace before switching harnesses." : handoffBlocked ? "Finish or stop the turn before switching harnesses." : "Continue with another harness; review the context in a new conversation."}
                 onChange={(id) => { if (!handoffBlocked && id !== harness.id) setHandoffTarget(id); }} /> : <HarnessChip harness={harness} />)}
-            {harness && !compact && <ModelChip harness={harness} model={shownModel} faded={!st.model} />}
+            {harness && !compact && (pickModel ?
+              <ModelPicker harness={harness} value={settings.model} base={defaultModel} onChange={(m) => void setModel(m)} faded={!settings.model && !st.model} /> :
+              <ModelChip harness={harness} model={shownModel} faded={!st.model} />)}
             </div>
             <div className="bar-end">
             <ContextRing used={st.usage?.used} max={st.usage?.max} />

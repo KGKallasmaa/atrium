@@ -1,11 +1,51 @@
 // REST client + shared types for the Atrium backend.
 
 export interface HarnessModel {
-  id: string;
+  id: string; // a model provider's: "@<provider>/<model id>"
   label: string;
   description?: string | null;
   efforts?: string[];
   default_effort?: string | null;
+  provider?: string; // the model provider it comes from (Settings → Model providers), else the harness's own
+  model?: string; // a provider's model, as the provider names it
+}
+
+/** A model provider as /api/meta sums it up: how many models it gave, what went wrong asking. */
+export interface ProviderSummary {
+  name: string;
+  count: number;
+  error: string | null;
+  loading: boolean;
+}
+
+/** A model provider in the settings form (no key: whether one is set, and its end). */
+export interface ProviderInfo {
+  name: string;
+  base_url: string;
+  gemini_base_url?: string | null;
+  key_set: boolean;
+  key_hint: string;
+  models: ProviderModel[];
+  counts: Record<string, number>; // models per harness id
+  fetched_at: number | null;
+  error: string | null;
+  loading: boolean;
+}
+
+export interface ProviderModel {
+  id: string;
+  label: string;
+  apis: string[]; // what the gateway says the model takes (support_apis)
+  harnesses: string[];
+}
+
+/** A provider as the settings form sends it: no api_key keeps the saved key of `key_from` (its name before an edit). */
+export interface ProviderInput {
+  name: string;
+  base_url: string;
+  api_key?: string;
+  key_from?: string;
+  gemini_base_url?: string | null;
 }
 
 export interface Harness {
@@ -114,6 +154,7 @@ export interface Meta {
   // model calls recorded (capture.enabled; its proxy started); megabytes stored, and of them kept apart from capture.max_mb
   capture: { enabled: boolean; running: boolean; mb: number; kept_mb: number };
   features?: string[]; // what an older server didn't do: "quiet_subscriptions" (ws.ts)
+  providers?: ProviderSummary[]; // the model providers (an older server: none)
 }
 
 // ---- model calls the capture recorded (capture.py) ----
@@ -715,6 +756,9 @@ const q = (params: Record<string, string | number | boolean | null | undefined>)
 
 export const api = {
   meta: () => req<Meta>("GET", "/api/meta"),
+  providers: (refresh = false) => req<{ providers: ProviderInfo[] }>("GET", `/api/providers${refresh ? "?refresh=true" : ""}`),
+  saveProviders: (providers: ProviderInput[]) => req<{ providers: ProviderInfo[] }>("PUT", "/api/providers", { providers }),
+  testProvider: (p: ProviderInput) => req<{ count: number; counts: Record<string, number>; models: ProviderModel[] }>("POST", "/api/providers/test", p),
   settings: () => req<Settings>("GET", "/api/settings"),
   patchSetting: (path: string, value: unknown) => req<Settings>("PATCH", "/api/settings", { path, value }),
   logout: () => fetch("/logout", { method: "POST", redirect: "manual" }),

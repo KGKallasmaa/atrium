@@ -12,7 +12,7 @@ previous version goes to `~/.atrium/backups/`.
 
 Click the harness icon in an idle worker chat to continue with another available harness. Review or edit
 its context excerpts and next instruction, and choose the target harness's permission mode and effort (its
-model is the one its settings give it, shown as on the new-agent page). Atrium creates a new conversation in
+model is the one its settings give it, shown, not picked). Atrium creates a new conversation in
 the same directory and keeps the original conversation and draft. The handoff uses the original task (or its
 available preview), an available compaction summary and recent text/tool observations, up to 48,000
 characters; omissions and truncation are marked. Native tool state, hidden reasoning and binary attachments
@@ -22,7 +22,8 @@ views keep their harness fixed.
 
 What an agent gets is decided in three places:
 
-1. **The agent's pickers** (new-agent page, chat): permission mode, model, effort.
+1. **The agent's pickers** (new-agent page, chat): permission mode, model, effort. The model picker also
+   offers the models of your [model providers](#model-providers): gateways given to Atrium by URL and key.
 2. **Atrium's `settings.json`**: what those pickers start with (`harnesses.<harness>`), and everything
    about Atrium itself — the Tracker, Git and Code Review agents, notifications, web tools, extra MCP servers,
    voice input.
@@ -122,6 +123,7 @@ off until they have them: Atrium's web search, voice input and Tab completion. T
 | What runs without asking | the mode, and the `permissions` rules in Claude Code's settings | the mode (approval policy + sandbox) | the mode | the mode, and the `[permission]` rules in `config.toml` |
 | MCP servers | Atrium's `mcp_servers`, and Claude Code's own | `[mcp_servers]` in `config.toml` | Atrium's `mcp_servers` | Atrium's `mcp_servers`, and `[mcp_servers]` in `config.toml` |
 | Instructions | `CLAUDE.md` (or `AGENTS.md`) | `AGENTS.md` | `AGENTS.md`, `GEMINI.md`, `.agents/rules/` | `AGENTS.md`, `CLAUDE.md`, `.grok/rules/` (and Claude's and Cursor's rules) |
+| A gateway's models (URL + key) in the model picker | Atrium's `providers` ([Model providers](#model-providers)) | the same | the same | the same |
 | Which CLI runs | the one bundled with `claude-agent-sdk` | the bundled one, or `harnesses.codex.binary` | the runtime bundled with `google-antigravity` | yours (`~/.grok/bin/grok`, `PATH`), else the bundled one; or `harnesses.grok.binary` |
 
 ## Atrium's settings.json
@@ -140,7 +142,7 @@ off until they have them: Atrium's web search, voice input and Tab completion. T
   it runs with its defaults until you add it.
 - **A file that isn't valid JSON is ignored**: the last good settings stay in use, and `/api/meta` shows
   the error as `settings._error`. ⚙ Settings doesn't save invalid JSON.
-- It holds secrets (the web keys, the voice and completion keys), so it is created with mode 600. `SERPER_API_KEY` and
+- It holds secrets (the web keys, the voice and completion keys, the model providers' keys), so it is created with mode 600. `SERPER_API_KEY` and
   `JINA_API_KEY` in Atrium's environment win over the file.
 
 The defaults:
@@ -154,6 +156,7 @@ The defaults:
     "antigravity": {"enabled": true, "permission_mode": "always-proceed", "model": "", "effort": "high"},
     "grok": {"enabled": true, "binary": "", "permission_mode": "always-approve", "model": "", "effort": ""}
   },
+  "providers": [],
   "sessions": {"idle_close_minutes": 30},
   "notifications": {"enabled": true, "permission": true, "turn_end": true, "sound": true},
   "tracker": {"enabled": true, "chats": false, "harness": "claude-code", "model": "", "effort": "low", "interval_seconds": 300, "after_turn_seconds": 45},
@@ -179,7 +182,7 @@ What the new-agent page starts with. The pickers there and in the chat change it
 |---|---|---|
 | `defaults.harness` | `"claude-code"` | The harness the new-agent page starts on: `claude-code`, `codex`, `antigravity` or `grok`. |
 | `harnesses.<harness>.permission_mode` | see [below](#permission-modes) | The mode new agents start in. |
-| `harnesses.<harness>.model` | `""` | `""` = the harness's own default, from its files. Claude Code: `opus`, `sonnet`, `haiku` or a model id; Codex: a model from its list; Antigravity: a model id, or a custom model's key or label; Grok Build: a model from `grok models`, a custom model's key among them. |
+| `harnesses.<harness>.model` | `""` | `""` = the harness's own default, from its files. Claude Code: `opus`, `sonnet`, `haiku` or a model id; Codex: a model from its list; Antigravity: a model id, or a custom model's key or label; Grok Build: a model from `grok models`, a custom model's key among them. Any of them: a [model provider's](#model-providers) model, `@<provider>/<model id>`. |
 | `harnesses.<harness>.effort` | `""`; Antigravity `"high"` | `""` = the harness's own. Claude Code: `low`, `medium`, `high`, `xhigh`, `max`; Codex: what the model supports (`low` … `xhigh`); Antigravity: Gemini's thinking level, `minimal` … `high` — with `""` no thinking config is sent, so no thoughts come back for the chat to show or the Tracker to read ([below](#antigravity)); Grok Build: the model's levels, for a model that takes one ([below](#grok-build)). |
 | `harnesses.codex.enabled`, `harnesses.antigravity.enabled`, `harnesses.grok.enabled` | `true` | `false` turns the harness off. |
 | `harnesses.codex.binary` | `""` | Which Codex CLI runs. `""` (or `"codex"`) = the one bundled with Atrium, else `codex` on `PATH`; a path such as `/opt/homebrew/bin/codex` = that one. Takes effect when Codex's app-server starts again: restart Atrium. |
@@ -206,6 +209,65 @@ What the new-agent page starts with. The pickers there and in the chat change it
 
 The Git Agent and the Code Review Agent have modes of their own, whatever these say: they read, and the
 Git Agent asks before anything else.
+
+### Model providers
+
+**⚙ Settings → Model providers** (also *Model providers…* at the end of the model picker's menu) takes one or more
+gateways by their URL and API key. Atrium asks each for `<URL>/v1/models`, with the key as `x-api-key` and as a Bearer
+token, keeps the list for ten minutes (the form's ⟳ asks again), and adds the models to the picker of every harness that
+can talk to them, under the provider's name. They are kept in settings.json:
+
+```json
+"providers": [
+  {"name": "mp", "base_url": "https://models-proxy.stepfun-inc.com", "api_key": "ak-…"}
+]
+```
+
+| Key | |
+|---|---|
+| `name` | What the picker calls it, and the start of its models' ids (`@mp/<model id>`): letters, digits, `.`, `_`, `-`. |
+| `base_url` | The gateway's root; a trailing `/v1` is dropped. |
+| `api_key` | Its key. The page never gets it back: the form shows its last four characters, and keeps it unless you type another. |
+| `gemini_base_url` | Only where the gateway's Gemini API isn't at `<base_url>/gemini`. |
+
+**Which harness gets which model.** A gateway that says which APIs each model takes (`support_apis`, as StepFun's
+models-proxy does) has it offered where it works:
+
+| `support_apis` | API | Offered to |
+|---|---|---|
+| `claude_native` | `/v1/messages` | Claude Code; Grok Build (its `messages` backend) |
+| `responses` | `/v1/responses` | Codex; Grok Build (`responses`) |
+| `chat` | `/v1/chat/completions` | Grok Build (`chat_completions`) |
+| `generate_content` | the Gemini API, at `<base_url>/gemini` | Antigravity |
+
+A list that doesn't say (OpenAI's, Anthropic's, most gateways') goes by the models' names: `claude…` to Claude Code,
+`gpt…`, `o…` and `codex…` to Codex, and every chat model to Grok Build over chat completions. The list follows the key:
+a gateway may list a different set for each key, or none.
+
+**What a picked model does.** That agent's model calls go to the provider, with its key, whatever the harness's own
+files say. Nothing is written to those files:
+
+- **Claude Code**: the session's flag settings set `ANTHROPIC_BASE_URL`, the key (`ANTHROPIC_AUTH_TOKEN`, and an
+  `x-api-key` header; `ANTHROPIC_API_KEY` for Anthropic's own API) and the model for every role the CLI has one for
+  (`ANTHROPIC_MODEL`, the opus / sonnet / haiku aliases, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`):
+  its subagents and the session's title stay on that provider. Like the env of Claude Code's settings, they reach the
+  commands the agent runs.
+- **Codex**: the thread gets a model provider of its own config, `atrium-<name>` (`wire_api = "responses"`, the key
+  as a Bearer token and `x-api-key`); the rollout records its name, not its address or key. Atrium lists these threads
+  with those of config.toml's provider; `codex resume` outside Atrium doesn't know the provider.
+- **Antigravity**: the provider's Gemini API and key, in place of the settings file's. With providers that have
+  Gemini models, Antigravity is offered even without a key of its own.
+- **Grok Build**: the agent's Grok process is given every provider model Grok can use, as custom models (a campaign
+  in `GROK_CAMPAIGNS_OVERRIDE`, as for the request capture). On one of them, with no `[models] session_summary` in
+  config.toml, the session's titles come from it too.
+
+Changing the model in a running chat applies from the next message. Claude Code and Grok Build switch in place,
+Antigravity reconnects, and Codex loads the thread again when the provider changes (between turns). The calls are
+recorded in Requests like any other.
+
+The id works wherever a model is set: `harnesses.<harness>.model`, `tracker.model`, `git_agent.model`,
+`review_agent.model`, `todo_agent.model`, e.g. `"@mp/claude-opus-5-5:cloudsway-awsb-off"`. An agent on a provider that
+was removed since says so when it starts; pick another model.
 
 ### Sessions and notifications
 

@@ -10,15 +10,16 @@ Atrium 只有一个属于自己的配置文件：`~/.atrium/settings.json`。其
 格式是否正确、打开之后文件有没有在磁盘上被改过），旧版本备份到 `~/.atrium/backups/`。
 
 在空闲的普通 agent 聊天里，点击 harness 图标可交接给另一个可用的 harness。先检查或修改上下文摘录和下一步
-指令，再选目标 harness 的权限模式和 effort；模型用目标 harness 配置里的模型，和新建 agent 页面一样只显示、
-不在这里选。Atrium 会在同一工作目录创建新会话，原会话和草稿都会保留。交接包含原始任务（早期历史不可用时
+指令，再选目标 harness 的权限模式和 effort；模型用目标 harness 配置里的模型，只显示、不在这里选。Atrium
+会在同一工作目录创建新会话，原会话和草稿都会保留。交接包含原始任务（早期历史不可用时
 使用预览）、可用的压缩摘要和近期文字对话/工具结果，最多 48,000 个字符；省略和截断会明确标注。原生工具状态、
 隐藏推理和附件内容不会迁移；目标使用自己的配置和凭据。如果新会话已创建但首条消息发送失败，交接文字会保存到
 新 agent 的草稿里，可在那里重试。Git、Review、子 agent 和压缩历史视图的 harness 仍然固定。
 
 一个 agent 最终用什么配置，由三处决定：
 
-1. **这个 agent 自己的选择器**（新建 agent 页面、聊天框）：权限模式、模型、effort（推理强度）。
+1. **这个 agent 自己的选择器**（新建 agent 页面、聊天框）：权限模式、模型、effort（推理强度）。模型选择器里
+   还有[模型来源](#模型来源)的模型：用 URL 和 key 交给 Atrium 的网关。
 2. **Atrium 的 `settings.json`**：这些选择器的初始值（`harnesses.<harness>`），以及 Atrium 自身的一切：
    Tracker、Git、Code Review 这几个 agent，通知，web 工具，额外的 MCP 服务器，语音输入。
 3. **harness 自己的文件**：登录、端点和中转站（relay）、MCP 服务器、hooks、指令文件；1 和 2 都是
@@ -111,6 +112,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
 | 哪些操作不用询问 | 权限模式，加上 Claude Code 配置里的 `permissions` 规则 | 权限模式（审批策略 + 沙箱） | 权限模式 | 权限模式，加上 `config.toml` 里的 `[permission]` 规则 |
 | MCP 服务器 | Atrium 的 `mcp_servers`，加上 Claude Code 自己的 | `config.toml` 里的 `[mcp_servers]` | Atrium 的 `mcp_servers` | Atrium 的 `mcp_servers`，加上 `config.toml` 里的 `[mcp_servers]` |
 | 指令文件 | `CLAUDE.md`（或 `AGENTS.md`） | `AGENTS.md` | `AGENTS.md`、`GEMINI.md`、`.agents/rules/` | `AGENTS.md`、`CLAUDE.md`、`.grok/rules/`（以及 Claude 和 Cursor 的规则） |
+| 模型选择器里网关（URL + key）的模型 | Atrium 的 `providers`（[模型来源](#模型来源)） | 同左 | 同左 | 同左 |
 | 运行哪个 CLI | `claude-agent-sdk` 内置的 | 内置的，或 `harnesses.codex.binary` 指定的 | `google-antigravity` 内置的运行时 | 你自己装的（`~/.grok/bin/grok`、`PATH`），没有就用内置的；或 `harnesses.grok.binary` 指定的 |
 
 ## Atrium 的 settings.json
@@ -126,7 +128,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
   不在你的文件里，在你手动加上之前按默认值运行。
 - **不是合法 JSON 的文件会被忽略**：继续用上一次读到的正确配置，`/api/meta` 在 `settings._error` 里给出
   错误。⚙ Settings 不会保存不合法的 JSON。
-- 文件里有密钥（web 工具的 key、语音输入和补全的 key），所以创建时权限是 600。Atrium 环境变量里的
+- 文件里有密钥（web 工具的 key、语音输入和补全的 key、模型来源的 key），所以创建时权限是 600。Atrium 环境变量里的
   `SERPER_API_KEY` 和 `JINA_API_KEY` 优先于文件。
 
 默认值：
@@ -140,6 +142,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
     "antigravity": {"enabled": true, "permission_mode": "always-proceed", "model": "", "effort": "high"},
     "grok": {"enabled": true, "binary": "", "permission_mode": "always-approve", "model": "", "effort": ""}
   },
+  "providers": [],
   "sessions": {"idle_close_minutes": 30},
   "notifications": {"enabled": true, "permission": true, "turn_end": true, "sound": true},
   "tracker": {"enabled": true, "chats": false, "harness": "claude-code", "model": "", "effort": "low", "interval_seconds": 300, "after_turn_seconds": 45},
@@ -165,7 +168,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
 |---|---|---|
 | `defaults.harness` | `"claude-code"` | 新建 agent 页面默认选中的 harness：`claude-code`、`codex`、`antigravity` 或 `grok`。 |
 | `harnesses.<harness>.permission_mode` | 见[下文](#权限模式) | 新 agent 的初始权限模式。 |
-| `harnesses.<harness>.model` | `""` | `""` = harness 自己的默认值（来自它的配置文件）。Claude Code：`opus`、`sonnet`、`haiku` 或模型 id；Codex：它模型列表里的模型；Antigravity：模型 id，或自定义模型的 key 或 label；Grok Build：`grok models` 列出的模型，自定义模型的 key 也在其中。 |
+| `harnesses.<harness>.model` | `""` | `""` = harness 自己的默认值（来自它的配置文件）。Claude Code：`opus`、`sonnet`、`haiku` 或模型 id；Codex：它模型列表里的模型；Antigravity：模型 id，或自定义模型的 key 或 label；Grok Build：`grok models` 列出的模型，自定义模型的 key 也在其中。以上都可以写[模型来源](#模型来源)的模型：`@<来源名>/<模型 id>`。 |
 | `harnesses.<harness>.effort` | `""`；Antigravity 为 `"high"` | `""` = harness 自己的默认值。Claude Code：`low`、`medium`、`high`、`xhigh`、`max`；Codex：模型支持的档位（`low` … `xhigh`）；Antigravity：Gemini 的思考等级，`minimal` … `high`。Antigravity 写 `""` 时不发送思考配置，Gemini 也就不返回思考内容：聊天里看不到，Tracker 也读不到（见[下文](#antigravity)）；Grok Build：模型自己的档位，只对支持 effort 的模型有效（见[下文](#grok-build)）。 |
 | `harnesses.codex.enabled`、`harnesses.antigravity.enabled`、`harnesses.grok.enabled` | `true` | `false` 关闭这个 harness。 |
 | `harnesses.codex.binary` | `""` | 运行哪个 Codex CLI。`""`（或 `"codex"`）= Atrium 内置的，没有的话用 `PATH` 里的 `codex`；写一个路径（比如 `/opt/homebrew/bin/codex`）就用那一个。Codex 的 app-server 重新启动后才生效：重启 Atrium。 |
@@ -191,6 +194,63 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
 | | `always-approve` | Always approve | 只有 `ask` 规则覆盖的命令、hook 要求确认的操作才询问；deny 规则仍然有效。默认值。 |
 
 Git Agent 和 Code Review Agent 有自己的模式，不受这些设置影响：它们只读，Git Agent 做其他任何事之前都会询问。
+
+### 模型来源
+
+**⚙ Settings → Model providers**（模型选择器菜单最后一项 *Model providers…* 也能打开）可以填一个或多个网关的
+URL 和 API key。Atrium 用这个 key（同时作为 `x-api-key` 和 Bearer token）请求 `<URL>/v1/models`，列表保留十分钟
+（表单里的 ⟳ 立即重新获取），再把模型按来源名分组，加进每个能用它的 harness 的模型选择器。它们存在
+settings.json 里：
+
+```json
+"providers": [
+  {"name": "mp", "base_url": "https://models-proxy.stepfun-inc.com", "api_key": "ak-…"}
+]
+```
+
+| Key | 说明 |
+|---|---|
+| `name` | 选择器里显示的名字，也是它的模型 id 的开头（`@mp/<模型 id>`）：字母、数字、`.`、`_`、`-`。 |
+| `base_url` | 网关的根地址；末尾的 `/v1` 会被去掉。 |
+| `api_key` | 它的 key。页面拿不到 key：表单只显示最后四位，不输入新的就一直沿用原来的。 |
+| `gemini_base_url` | 只在网关的 Gemini API 不在 `<base_url>/gemini` 时才需要填。 |
+
+**哪个 harness 用哪些模型。** 网关如果标明了每个模型支持的接口（`support_apis`，StepFun 的 models-proxy 就是
+这样），模型只出现在能用的地方：
+
+| `support_apis` | 接口 | 出现在 |
+|---|---|---|
+| `claude_native` | `/v1/messages` | Claude Code；Grok Build（它的 `messages` 后端） |
+| `responses` | `/v1/responses` | Codex；Grok Build（`responses`） |
+| `chat` | `/v1/chat/completions` | Grok Build（`chat_completions`） |
+| `generate_content` | Gemini API，在 `<base_url>/gemini` | Antigravity |
+
+没有标明的列表（OpenAI、Anthropic 和大多数网关）按模型名分：`claude…` 给 Claude Code，`gpt…`、`o…`、`codex…`
+给 Codex，所有对话模型都通过 chat completions 给 Grok Build。列表跟着 key 走：同一个网关，不同的 key 可能列出
+不同的模型，也可能一个都没有。
+
+**选了来源里的模型会怎样。** 这个 agent 的模型调用都发到那个来源、用它的 key，不管 harness 自己的配置文件怎么写。
+那些文件一个字都不改：
+
+- **Claude Code**：会话的 flag settings 设置 `ANTHROPIC_BASE_URL`、key（`ANTHROPIC_AUTH_TOKEN`，外加 `x-api-key`
+  请求头；Anthropic 官方 API 则用 `ANTHROPIC_API_KEY`），以及 CLI 每个角色用的模型（`ANTHROPIC_MODEL`、
+  opus / sonnet / haiku 三个别名、`ANTHROPIC_SMALL_FAST_MODEL`、`CLAUDE_CODE_SUBAGENT_MODEL`），所以子 agent
+  和会话标题也留在这个来源上。和 Claude Code 配置里的 env 一样，这些变量也会传给 agent 运行的命令。
+- **Codex**：线程在自己的配置里得到一个模型提供方 `atrium-<来源名>`（`wire_api = "responses"`，key 作为 Bearer
+  token 和 `x-api-key`）；rollout 只记它的名字，不记地址和 key。Atrium 会把这些线程和 config.toml 那个提供方的
+  线程一起列出来；在 Atrium 之外用 `codex resume` 找不到这个提供方。
+- **Antigravity**：用来源的 Gemini API 和 key，代替配置文件里的。只要来源里有 Gemini 模型，Antigravity 自己没有
+  key 也会显示为可用。
+- **Grok Build**：agent 的 Grok 进程会拿到来源里所有 Grok 能用的模型，作为自定义模型（通过
+  `GROK_CAMPAIGNS_OVERRIDE` 里的一个 campaign，和请求抓取的做法一样）。选的是其中一个、而 config.toml 里没有
+  `[models] session_summary` 时，会话标题也由它来写。
+
+在进行中的聊天里换模型，从下一条消息开始生效：Claude Code 和 Grok Build 直接切换，Antigravity 重新连接，Codex
+在来源变了的时候（两轮之间）重新加载线程。这些调用和其他调用一样记录在 Requests 里。
+
+凡是能写模型的地方都可以用这种 id：`harnesses.<harness>.model`、`tracker.model`、`git_agent.model`、
+`review_agent.model`、`todo_agent.model`，例如 `"@mp/claude-opus-5-5:cloudsway-awsb-off"`。如果来源后来被删了，
+用它的 agent 启动时会提示，换一个模型即可。
 
 ### 会话与通知
 

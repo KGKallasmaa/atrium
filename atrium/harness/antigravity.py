@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import gitops
+from .. import gitops, providers
 from ..config import ATRIUM_HOME, atomic_write, config
 from .base import (
     Attachment, Compaction, Emit, FileEdit, ForkPoint, Harness, Item, LiveSession, LiveSpec, Replacement, Rewind, SessionSummary, ToolSpec,
@@ -354,6 +354,7 @@ class ModelChoice:
     thinking: bool = True  # takes a thinking level (modelFeatures.supportsThinking)
     images: bool = True  # takes images (modelFeatures.supportsImages)
     window: int | None = None  # context window, in tokens (maxTokens); None: unknown (a relay's model without maxTokens)
+    key: str | None = None  # a model provider's (providers.py): its key, in place of any the settings file has
 
 
 def parse_model_name(name: str) -> tuple[str | None, str]:
@@ -400,7 +401,13 @@ def _max_tokens(key: str, m: dict[str, Any]) -> int | None:
 
 def resolve_model(pick: str | None) -> ModelChoice:
     """Atrium's pick, else the settings file's ``model``, else the SDK's default. Either can name a custom
-    model (by key or label), a model id, or one of the CLI's labels ("Gemini 3.8 Flash (High)")."""
+    model (by key or label), a model id, or one of the CLI's labels ("Gemini 3.8 Flash (High)"); Atrium's pick
+    also a model provider's model (``@<provider>/<model>``), on that provider's Gemini API with its key."""
+    provided = providers.resolve(pick)
+    if provided:
+        model = provided.model
+        return ModelChoice(model=model, base_url=provided.provider.gemini_url, label=model, key=provided.provider.api_key,
+                           window=CONTEXT_WINDOW if model.startswith("gemini-") else None)
     name = (pick or str(cli_settings()[0].get("model") or "")).strip() or DEFAULT_MODEL
     for key, m in custom_models().items():
         if name in (key, m.get("label"), m["modelName"]):
@@ -428,6 +435,8 @@ def gemini_endpoint(choice: ModelChoice) -> tuple[str | None, str | None, str | 
     model, or GOOGLE_GEMINI_BASE_URL under ``env``) only gets the key written there, never a GEMINI_API_KEY
     from Atrium's environment, which is most likely Google's. A key always goes with the endpoint: given
     none, the runtime takes GEMINI_API_KEY from its environment (Atrium's), and it doesn't start without one."""
+    if choice.key is not None:  # a model provider's
+        return choice.base_url, choice.key or "none", None  # (the runtime doesn't start without a key: one that takes none gets this)
     base, in_file = choice.base_url, bool(choice.base_url)
     if not base:
         base, in_file = setting_env("GOOGLE_GEMINI_BASE_URL"), bool(_file_env("GOOGLE_GEMINI_BASE_URL"))
@@ -2111,6 +2120,8 @@ class AntigravityHarness(Harness):
         if problem:
             return False, f"The Antigravity SDK isn't usable: {problem}. Run `make install` (it installs google-antigravity)."
         cred = credentials_problem()
+        if cred and providers.offers(self.id):  # its own settings can't, a model provider's models can
+            return True, None
         return (False, cred) if cred else (True, None)
 
     async def catalog(self) -> dict[str, Any]:

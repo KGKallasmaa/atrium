@@ -88,6 +88,8 @@ CAPTURE_URL_ENV, UPSTREAM_ENV, FIRST_PARTY_ENV = "ATRIUM_CAPTURE_URL", "ATRIUM_C
 # Grok's config patches, which apply over every layer of its config.toml but the required ones (requirements.toml), and
 # may set a model's base_url (its GROK_CONFIG overlay may not). A process started from the agent inherits it.
 GROK_CAMPAIGNS_ENV, CAPTURE_CAMPAIGN = "GROK_CAMPAIGNS_OVERRIDE", "atrium-capture"
+PROVIDERS_CAMPAIGN = "atrium-providers"  # the models of Atrium's model providers (providers.py), for a Grok Build process
+ATRIUM_CAMPAIGNS = (CAPTURE_CAMPAIGN, PROVIDERS_CAMPAIGN)
 # What the harnesses add to the CAs they trust: Claude Code (Node), Codex, Grok Build, OpenSSL's
 CA_ENV = ("NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE", "GROK_EXTRA_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
 ROUTE_DAYS = 90  # a route outlives the agent it was made for: a process started from it may still use it
@@ -226,7 +228,7 @@ def unwrap_inherited(env: MutableMapping[str, str]) -> None:
             env["ANTHROPIC_BASE_URL"] = upstream
         else:
             env.pop("ANTHROPIC_BASE_URL", None)
-    if CAPTURE_CAMPAIGN in env.get(GROK_CAMPAIGNS_ENV, ""):
+    if any(c in env.get(GROK_CAMPAIGNS_ENV, "") for c in ATRIUM_CAMPAIGNS):
         others = other_campaigns(env[GROK_CAMPAIGNS_ENV])
         if others:
             env[GROK_CAMPAIGNS_ENV] = json.dumps(others)
@@ -241,7 +243,7 @@ def other_campaigns(value: str | None) -> list[Any]:
         campaigns = json.loads(value or "[]")
     except ValueError:
         return []
-    return [c for c in campaigns if not (isinstance(c, dict) and c.get("id") == CAPTURE_CAMPAIGN)] if isinstance(campaigns, list) else []
+    return [c for c in campaigns if not (isinstance(c, dict) and c.get("id") in ATRIUM_CAMPAIGNS)] if isinstance(campaigns, list) else []
 
 
 # --------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import gitops, snapshots
+from . import gitops, providers, snapshots
 from .board.prompts import (
     FORK_FILES, FORK_MID_TURN, FORK_MISSED, FORK_MOVED_APPEND, FORK_SAME_DIR_APPEND, GIT_AGENT_APPEND, MOVED_APPEND,
     REVIEW_AGENT_APPEND, SESSION_AGENT_APPEND, WORKTREE_APPEND,
@@ -1085,11 +1085,15 @@ class SessionManager:
         project.set_session_meta(sid, mode=mode)
 
     async def set_model(self, project: Project, sid: str, model: str | None) -> None:
-        h = await self.ensure_live(project, sid, model=model)
-        assert h.session
-        await h.session.set_model(model)
-        h.model = model
+        providers.resolve(model)  # a model provider that isn't there says so before anything changes
+        h = self.handle(sid)
+        if h and h.session:  # otherwise applied when the session next starts
+            await h.session.set_model(model)
+            h.model = model
         project.set_session_meta(sid, model=model or "")
+        meta = project.session_meta(sid)
+        settings = h.settings() if h else {"model": meta.get("model") or "", "effort": meta.get("effort") or "", "mode": meta.get("mode") or ""}
+        hub.publish(f"session:{sid}", {"type": "settings", "settings": settings})
 
     async def set_effort(self, project: Project, sid: str, effort: str | None) -> None:
         project.set_session_meta(sid, effort=effort or "")

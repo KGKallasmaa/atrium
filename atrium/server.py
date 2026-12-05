@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
-from . import __version__, changes, complete, configfiles, fs, gitops, lsp, next_edit, search, snapshots, voice
+from . import __version__, changes, complete, configfiles, fs, gitops, lsp, next_edit, providers, search, snapshots, voice
 from .auth import AUTH_PATH, AuthMiddleware, auth
 from .auth import router as auth_router
 from .board import pages as board_pages
@@ -75,6 +75,7 @@ async def lifespan(_app: FastAPI):
     hub.bind_loop(asyncio.get_running_loop())
     capture.turn_of = sessions.turn_of
     await capture.start()  # before any agent starts: they get its address
+    providers.warm()  # the model providers' lists, for the first page to have them
     projects.on_create.append(_on_project_loaded)
     sessions.on_turn_end.append(lambda project, _sid: project.tracker and project.tracker.after_turn())
     sessions.on_turn_end.append(lambda project, sid: project.review and project.review.turn_ended(sid))
@@ -173,6 +174,11 @@ async def _completion(_r: Request, e: complete.CompletionError):
     return JSONResponse({"error": str(e)}, status_code=e.status)
 
 
+@app.exception_handler(providers.ProviderError)
+async def _provider(_r: Request, e: providers.ProviderError):
+    return JSONResponse({"error": str(e)}, status_code=400)
+
+
 @app.exception_handler(RuntimeError)
 async def _rt(_r: Request, e: RuntimeError):
     log.exception("runtime error")
@@ -190,6 +196,7 @@ async def _catalog(h: Any) -> dict[str, Any]:
         d = h.describe()
         d["catalog_error"] = str(e) or type(e).__name__
     _merge_extra_models(d)
+    await providers.merge_into(d)
     return d
 
 
@@ -220,7 +227,40 @@ async def meta():
     harnesses = await asyncio.gather(*(_catalog(h) for h in all_harnesses()))
     return {"version": __version__, "harnesses": harnesses, "settings": config.public_settings(), "lsp": await asyncio.to_thread(lsp.available),
             "terminal": terminals.available(), "auth": auth.enabled, "capture": {"enabled": capture.enabled, "running": capture.running, **capture.usage()},
-            "features": ["quiet_subscriptions"]}  # what a page can count on that an older server didn't do
+            "providers": providers.summary(), "features": ["quiet_subscriptions"]}  # what a page can count on that an older server didn't do
+
+
+# ---- model providers (providers.py): the settings form, and the picker's lists -----
+@app.get("/api/providers")
+async def list_providers(refresh: bool = False):
+    """Each provider (no key) with its models, fetched now with ``refresh`` (else as cached; one never fetched waits a
+    moment)."""
+    return {"providers": await providers.status(refresh=refresh, wait=None if refresh else providers.COLD_WAIT)}
+
+
+@app.put("/api/providers")
+async def save_providers(body: dict[str, Any] = Body(...)):
+    """The settings form's providers, all of them: written to settings.json's ``providers``, their lists fetched."""
+    try:
+        items = providers.validated(body.get("providers"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if config.settings_error:
+        raise HTTPException(409, f"settings.json can't be read, so it isn't written either: {config.settings_error}")
+    config.set("providers", items)
+    providers.forget({p["name"] for p in items})
+    return {"providers": await providers.status(wait=None)}
+
+
+@app.post("/api/providers/test")
+async def test_provider(body: dict[str, Any] = Body(...)):
+    """The models a provider not saved yet offers (``api_key``, else the saved one of ``key_from``)."""
+    try:
+        p = providers.validated([{**body, "name": body.get("name") or "test"}])[0]
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    found = await providers.fetch_models(providers.Provider(p["name"], p["base_url"], p["api_key"], p.get("gemini_base_url")))
+    return {"count": len(found), **providers.listing(found)}
 
 
 @app.get("/api/settings")

@@ -61,7 +61,7 @@ interface AppState {
   pickerOpen: false | "open" | "create"; // the folder dialog: open one, or make a new one
   homeFocus: number; // ⌘K: the home page focuses its search when this changes (0: don't)
   unsaved: string[]; // files with unsaved edits in the editor (FilesPanel): leaving the project asks first
-  settingsOpen: boolean;
+  settingsOpen: boolean | string; // a string: open on that page (a config file's id, or "providers")
   forkRequest: ForkRequest | null;
   // cross-panel requests / change counters
   fileRequest: ({ root?: string; path: string; nonce: number } & FileTarget) | null;
@@ -102,7 +102,7 @@ interface AppState {
   setShowArchived: (v: boolean) => void;
   setPickerOpen: (v: false | "open" | "create") => void;
   setUnsaved: (names: string[]) => void;
-  setSettingsOpen: (v: boolean) => void;
+  setSettingsOpen: (v: boolean | string) => void;
   setForkRequest: (r: ForkRequest | null) => void;
   openFile: (path: string, root?: string, target?: FileTarget) => void;
   showOnBoard: (target: BoardTarget) => void;

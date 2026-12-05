@@ -39,7 +39,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ..capture import CAPTURE_CAMPAIGN, GROK_CAMPAIGNS_ENV, loopback_env, other_campaigns
+from .. import providers
+from ..capture import CAPTURE_CAMPAIGN, GROK_CAMPAIGNS_ENV, PROVIDERS_CAMPAIGN, loopback_env, other_campaigns
 from ..config import RUNTIME_DIR, atomic_write, config
 from .acp import AcpClient, AcpError
 from .base import Attachment, Emit, FileEdit, Harness, Item, LiveSession, LiveSpec, SessionSummary, SlashCommand, ToolSpec
@@ -148,29 +149,70 @@ def agent_env() -> dict[str, str]:
     return {**os.environ, **loopback_env(os.environ), "GROK_DISABLE_AUTOUPDATER": "1"}
 
 
-def capture_env(capture: Any, session_id: str | None, env: dict[str, str]) -> dict[str, str]:
+def provider_models(capture: Any, session_id: str | None, env: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """The models of Atrium's model providers (providers.py, as last fetched) that Grok Build can talk to, as ``[model.<id>]``
+    tables keyed by their ref (``@<provider>/<model>``, the model id Atrium and Grok then both use): the provider's address
+    (through the capture proxy) and key, and the API the model takes."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in providers.configured():
+        url = p.openai_url
+        if capture:
+            url = capture.base_url("grok", url, env=env, session=session_id, secret=["x-api-key"]) or url
+        for m in providers.cached(p):
+            if "grok" not in m.harnesses():
+                continue
+            entry: dict[str, Any] = {"model": m.id, "name": m.label, "base_url": url, "api_backend": m.grok_backend()}
+            if p.api_key:
+                entry["api_key"] = p.api_key
+            if providers.REASONING.search(m.id):
+                entry["supports_reasoning_effort"] = True
+            out[providers.make_ref(p.name, m.id)] = entry
+    return out
+
+
+def capture_env(capture: Any, session_id: str | None, env: dict[str, str], model: str | None = None) -> dict[str, str]:
     """``GROK_CAMPAIGNS_OVERRIDE`` sending the session's model calls through Atrium's capture proxy (capture.py): a campaign
     of Atrium's (config patches, which apply over config.toml) setting the ``base_url`` (and ``api_base_url``) of each
     custom model, its own or its ``[model_providers]`` entry's, to the proxy's. The variable replaces every other source
     of campaigns, so the ones it holds already are kept, else those of Grok's config files (xAI's, which come at runtime,
     don't apply); Atrium's goes last, so a campaign setting the same address wins, and those calls go out directly.
-    Empty when capture is off, or no model has an address of its own: xAI's endpoints, which depend on the sign-in, are
-    reached directly, and so is a model with an mTLS identity, and every model when Grok lists them from the endpoint of
-    an external sign-in (it then drops a model whose address is on another host, as the proxy's would be)."""
-    if not capture:
-        return {}
+    No capture campaign when capture is off, or no model has an address of its own: xAI's endpoints, which depend on the
+    sign-in, are reached directly, and so is a model with an mTLS identity, and every model when Grok lists them from the
+    endpoint of an external sign-in (it then drops a model whose address is on another host, as the proxy's would be).
+
+    Before it, a campaign adding the model providers' models (``provider_models``); with the session on one of them
+    (``model``) and no ``[models] session_summary`` in config.toml, that model also writes the session's title (Grok's own
+    choice, an xAI model, may not be reachable)."""
     cfg = user_config()
     layers = [_toml(SYSTEM_DIR / "requirements.toml"), _toml(grok_home() / "requirements.toml"), cfg,
               _toml(grok_home() / "managed_config.toml"), _toml(SYSTEM_DIR / "managed_config.toml")]  # Grok's campaign order
-    if _endpoint_catalog(layers):
+    campaigns: list[dict[str, Any]] = []
+    added = provider_models(capture, session_id, env)
+    if added:
+        campaign: dict[str, Any] = {"id": PROVIDERS_CAMPAIGN, "model": added}
+        defaults = cfg.get("models")
+        if model in added and not (isinstance(defaults, dict) and defaults.get("session_summary")):
+            campaign["models"] = {"session_summary": model}
+        campaigns.append(campaign)
+    patch = _capture_patch(capture, session_id, env, cfg) if capture and not _endpoint_catalog(layers) else {}
+    if patch:
+        campaigns.append({"id": CAPTURE_CAMPAIGN, "model": patch})
+    if not campaigns:
         return {}
-    models, defaults, providers = cfg.get("model"), cfg.get("models"), cfg.get("model_providers")
+    given = env.get(GROK_CAMPAIGNS_ENV)
+    others = other_campaigns(given) if given is not None else file_campaigns(layers)
+    return {GROK_CAMPAIGNS_ENV: json.dumps([*others, *campaigns])}
+
+
+def _capture_patch(capture: Any, session_id: str | None, env: dict[str, str], cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """capture_env's campaign: the proxy's address for each custom model of config.toml that has one of its own."""
+    models, defaults, tables = cfg.get("model"), cfg.get("models"), cfg.get("model_providers")
     common = defaults.get("extra_headers") if isinstance(defaults, dict) else None
     patch: dict[str, dict[str, str]] = {}
     for key, m in models.items() if isinstance(models, dict) else ():
         if not isinstance(m, dict) or m.get("mtls_cert_dir"):
             continue
-        provider = providers.get(m.get("model_provider")) if isinstance(providers, dict) and isinstance(m.get("model_provider"), str) else None
+        provider = tables.get(m.get("model_provider")) if isinstance(tables, dict) and isinstance(m.get("model_provider"), str) else None
         provider = provider if isinstance(provider, dict) else {}
         # the headers it was configured to send, blanked like credentials
         headers = [h for d in (common, m.get("extra_headers"), m.get("env_http_headers"), provider.get("extra_headers"),
@@ -182,11 +224,7 @@ def capture_env(capture: Any, session_id: str | None, env: dict[str, str]) -> di
                 url = capture.base_url("grok", upstream, env=env, session=session_id, secret=headers)
                 if url:
                     patch.setdefault(key, {})[field] = url
-    if not patch:
-        return {}
-    given = env.get(GROK_CAMPAIGNS_ENV)
-    others = other_campaigns(given) if given is not None else file_campaigns(layers)
-    return {GROK_CAMPAIGNS_ENV: json.dumps([*others, {"id": CAPTURE_CAMPAIGN, "model": patch}])}
+    return patch
 
 
 def file_campaigns(layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -832,10 +870,19 @@ class GrokLiveSession(LiveSession):
                                                                   "permission_mode": mode if mode in ("auto", "always-approve") else "ask"})
 
     async def set_model(self, model: str | None) -> None:
+        providers.resolve(model)  # (a provider that is gone says so now)
         self.model = model or None
         if self.client and self.client.alive:
             target = self.model or self.harness.config_model()
             if target and target != self._current_model:
+                if providers.parse_ref(target) and not any(m.get("modelId") == target for m in self._models):
+                    # a provider's model this process wasn't given (the list changed since it started): a new one is
+                    if self._busy():
+                        raise RuntimeError("Grok Build learns this model as it starts again: wait for the turn to end, or stop it")
+                    await self._shut()
+                    await self._open()
+                    self._connected("Reconnected")
+                    return
                 await self.client.request("session/set_model", {"sessionId": self.session_id, "modelId": target}, timeout=60)
                 self._current_model = target
                 if self.effort:
@@ -887,8 +934,10 @@ class GrokLiveSession(LiveSession):
         binary = resolve_binary()
         if not binary:
             raise FileNotFoundError(not_found(_defaults().get("binary") or ""))
+        providers.resolve(self.model)  # (a model provider that is gone says so)
         env = agent_env()
-        env.update(capture_env(self.spec.capture, self.session_id, env))
+        await providers.fetched()  # the providers' models, for the process to know them
+        env.update(capture_env(self.spec.capture, self.session_id, env, self.model))
         self.client = AcpClient([binary, "--no-auto-update", "agent", "stdio"], cwd=self.spec.cwd, env=env,
                                 on_notify=self._on_notify, on_request=self._on_request, name=f"grok {self.session_id[:8]}")
         await self.client.start()
@@ -929,12 +978,14 @@ class GrokLiveSession(LiveSession):
                 self.session_id = res["sessionId"]
             self._created = True
         self._read_models((res or {}).get("models"))
-        if resume and self.model and self.model != self._current_model:
+        # resumed on the model it had: the one picked since, or config.toml's default if it was a provider's (none picked)
+        target = self.model or (self.harness.config_model() if providers.parse_ref(self._current_model) else None)
+        if resume and target and target != self._current_model:
             try:
-                await self.client.request("session/set_model", {"sessionId": self.session_id, "modelId": self.model}, timeout=60)
-                self._current_model = self.model
+                await self.client.request("session/set_model", {"sessionId": self.session_id, "modelId": target}, timeout=60)
+                self._current_model = target
             except Exception as e:
-                log.warning("grok: can't switch %s to %s: %s", self.session_id, self.model, e)
+                log.warning("grok: can't switch %s to %s: %s", self.session_id, target, e)
         if self.effort:
             await self._apply_effort()
 
@@ -1790,7 +1841,8 @@ class GrokHarness(Harness):
             if effort:
                 argv += ["--reasoning-effort", effort]
             env = agent_env()
-            env.update(capture_env(capture, capture and capture.session(), env))
+            await providers.fetched()
+            env.update(capture_env(capture, capture and capture.session(), env, model))
             proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=600)

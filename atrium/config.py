@@ -54,6 +54,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         # and keys are Grok's own config.toml (~/.grok, or $GROK_HOME).
         "grok": {"enabled": True, "binary": "", "permission_mode": "always-approve", "model": "", "effort": ""},
     },
+    # Model providers: gateways given by their URL and key ({"name", "base_url", "api_key"}; gemini_base_url when its
+    # Gemini API isn't at <base_url>/gemini). Their models, from <base_url>/v1/models, are offered in the composer's model
+    # picker to each harness that can talk to them; one picked there is "@<name>/<model id>", as an agent's model, a
+    # harness's model above or the Tracker's (providers.py). Settings → Model providers edits them.
+    "providers": [],
     "sessions": {"idle_close_minutes": 30},
     # Desktop notifications when an agent asks for approval or finishes a turn — skipped while its
     # chat is open in a focused browser tab. macOS: terminal-notifier if installed (click opens the
@@ -301,6 +306,8 @@ class Config:
         for sec, key in _SECRETS:
             if isinstance(s.get(sec), dict):
                 s[sec][key] = bool(s[sec].get(key))
+        if isinstance(s.get("providers"), list):  # model providers' keys (providers.py)
+            s["providers"] = [{**p, "api_key": bool(p.get("api_key"))} if isinstance(p, dict) else p for p in s["providers"]]
         s["_error"] = self.settings_error
         return s
 

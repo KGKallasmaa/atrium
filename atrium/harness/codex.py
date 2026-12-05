@@ -26,8 +26,9 @@ import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from .. import providers
 from ..config import config
 from .base import (
     Attachment, Compaction, Emit, FileEdit, ForkPoint, Harness, Item, LiveSession, LiveSpec, Rewind, SessionSummary, SlashCommand, SubagentSummary,
@@ -529,6 +530,50 @@ async def capture_config(client: AppServerClient, capture: Any, cwd: str, sessio
     return {"model_providers": {pid: {"base_url": url}}} if url else {}
 
 
+PROVIDER_PREFIX = "atrium-"  # a model provider of Atrium's (providers.py), as a thread on one of its models records it
+
+
+def _provider_name(model: str | None) -> str | None:
+    ref = providers.parse_ref(model)
+    return ref[0] if ref else None
+
+
+def provider_params(pick: providers.Pick, capture: Any, session: str | None) -> dict[str, Any]:
+    """thread/start's (and resume's) params for a provider's model: the model by its own id, and the provider, defined in
+    the thread's config alone (never in config.toml), its calls through the capture proxy. The key goes as a Bearer token
+    and as x-api-key, whichever the gateway reads; the rollout records neither."""
+    p = pick.provider
+    url = p.openai_url
+    if capture:
+        url = capture.base_url("codex", url, session=session, secret=["x-api-key"]) or url
+    cfg: dict[str, Any] = {"name": p.name, "base_url": url, "wire_api": "responses", "requires_openai_auth": False}
+    if p.api_key:
+        cfg["experimental_bearer_token"], cfg["http_headers"] = p.api_key, {"x-api-key": p.api_key}
+    pid = PROVIDER_PREFIX + p.name
+    return {"model": pick.model, "modelProvider": pid, "config": {"model_providers": {pid: cfg}}}
+
+
+async def model_params(client: AppServerClient, capture: Any, cwd: str, session: str | None, model: str | None,
+                       back: bool = False) -> dict[str, Any]:
+    """thread/start's params for ``model``: a provider's (``provider_params``), else the model as given (none: the
+    config's) with the capture's overrides. ``back``: the thread was on a provider's model, which it keeps unless told
+    otherwise: the config's provider is named, and its model unless another one is given."""
+    pick = providers.resolve(model)
+    if pick:
+        return provider_params(pick, capture, session)
+    out: dict[str, Any] = {}
+    overrides = await capture_config(client, capture, cwd, session)
+    if overrides:
+        out["config"] = overrides
+    if back:
+        cfg = (await client.request("config/read", {"cwd": cwd}, timeout=30)).get("config") or {}
+        out["modelProvider"] = cfg.get("model_provider") or "openai"
+        model = model or cfg.get("model")
+    if model:
+        out["model"] = model
+    return out
+
+
 # --------------------------------------------------------------------------
 # Live session
 # --------------------------------------------------------------------------
@@ -549,6 +594,8 @@ class CodexLiveSession(LiveSession):
         self._usage: dict[str, Any] = {}  # the last context-window reading (used, max)
         self.mode = spec.permission_mode or "full-access"
         self._mode_dirty = False
+        self._on: str | None = None  # the model provider of Atrium's the thread was loaded with (None: config.toml's)
+        self._told = False  # the thread was told a model (it keeps it for the turns after; going back to the config's is said)
         self.turn_id: str | None = None
         self._turn_started = 0.0
         self._own_turns = 0  # turns Atrium asked for that haven't started yet: any other is one the goal started
@@ -563,13 +610,13 @@ class CodexLiveSession(LiveSession):
     async def start(self) -> None:
         spec = self.spec
         params: dict[str, Any] = {"cwd": spec.cwd, "developerInstructions": spec.system_append or None}
-        if self.model:
-            params["model"] = self.model
+        back = False
+        if spec.resume and not providers.parse_ref(self.model):  # recorded under a provider of Atrium's, which Codex resumes it on
+            back = str((await self.harness._read_thread(self.session_id) or {}).get("modelProvider") or "").startswith(PROVIDER_PREFIX)
+        params.update(await model_params(self.client, spec.capture, spec.cwd, self.session_id or None, self.model, back=back))
+        self._told = "model" in params
         if self.mode in MODE_POLICY:
             params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"] = MODE_POLICY[self.mode]
-        capture = await capture_config(self.client, spec.capture, spec.cwd, self.session_id or None)
-        if capture:
-            params["config"] = capture
         try:
             if spec.resume:
                 res = await self.client.request("thread/resume", {"threadId": self.session_id, "excludeTurns": True, **params})
@@ -582,6 +629,7 @@ class CodexLiveSession(LiveSession):
         self.session_id = thread["id"]
         self.client.add_thread(self.session_id, self._on_event, self._on_request)
         self.harness.live_threads.add(self.session_id)
+        self._on = _provider_name(self.model)
         model = res.get("model") or thread.get("model") or "?"
         self._thread_model = model if model != "?" else None
         effort = self._config_effort = res.get("reasoningEffort") or thread.get("reasoningEffort")
@@ -621,9 +669,12 @@ class CodexLiveSession(LiveSession):
                 return
             except RpcError as e:
                 log.debug("steer failed (%s); starting a new turn", e)
+        if _provider_name(self.model) != self._on:
+            await self._reload()
         params: dict[str, Any] = {"threadId": self.session_id, "input": inp}
-        if self.model:
-            params["model"] = self.model
+        model = await self._turn_model()
+        if model:
+            params["model"] = model
         # a turn's effort sticks to the turns after it, so going back to the config's level must be said too
         if self.effort or self._config_effort:
             params["effort"] = self.effort or self._config_effort
@@ -653,10 +704,44 @@ class CodexLiveSession(LiveSession):
             self._mode_dirty = True  # applied with the next turn
 
     async def set_model(self, model: str | None) -> None:
-        self.model = model or None
+        providers.resolve(model)  # (a provider that is gone says so now)
+        self.model = model or None  # applied with the next turn (on another provider, the thread is loaded again first)
 
     async def set_effort(self, effort: str | None) -> None:
         self.effort = effort or None
+
+    async def _turn_model(self) -> str | None:
+        """The model turn/start names: the one picked (a provider's by its own id), else the config's once the thread
+        was told another one (it keeps a turn's model for the turns after it)."""
+        pick = providers.resolve(self.model)
+        model = pick.model if pick else self.model
+        if model:
+            self._told = True
+            return model
+        if not self._told:
+            return None
+        cfg = (await self.client.request("config/read", {"cwd": self.spec.cwd}, timeout=30)).get("config") or {}
+        return cfg.get("model") or None
+
+    async def _reload(self) -> None:
+        """The thread on another model provider (or back on config.toml's): Codex keeps the provider a thread was loaded
+        with, which a resume after unsubscribing replaces."""
+        spec = self.spec
+        params: dict[str, Any] = {"cwd": spec.cwd, "developerInstructions": spec.system_append or None}
+        params.update(await model_params(self.client, spec.capture, spec.cwd, self.session_id, self.model, back=self._on is not None))
+        if self.mode in MODE_POLICY:
+            params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"] = MODE_POLICY[self.mode]
+            self._mode_dirty = False
+        await self.client.request("thread/unsubscribe", {"threadId": self.session_id}, timeout=30)
+        res = await self.client.request("thread/resume", {"threadId": self.session_id, "excludeTurns": True, **params})
+        self._on, self._told = _provider_name(self.model), "model" in params
+        thread = res.get("thread") or {}
+        model = res.get("model") or thread.get("model") or "?"
+        self._thread_model = model if model != "?" else None
+        self._config_effort = res.get("reasoningEffort") or thread.get("reasoningEffort") or self._config_effort
+        where = f" · {self._on}" if self._on else ""
+        self.emit({"kind": "system", "id": f"init-{self.session_id}-{int(time.time())}", "subtype": "init",
+                   "text": f"Reconnected · Codex · model {model}{where}", "model": self.model or "", "effort": self.effort, "permission_mode": self.mode})
 
     def resolve_permission(self, request_id: str, decision: dict[str, Any]) -> bool:
         fut = self._pending.get(request_id)
@@ -1012,6 +1097,7 @@ class CodexHarness(Harness):
         self._rollout_cache: dict[str, tuple[str, list[Path]]] = {}  # thread -> (its newest rollout, all of them)
         self._cwd_cache: dict[str, str | None] = {}
         self._models: tuple[float, list[dict[str, Any]]] | None = None
+        self._config_provider: tuple[float, str] | None = None  # (when, config.toml's model_provider)
         self._list_warned = False
         self._scanned: dict[str, list[dict[str, Any]] | None] = {}  # project -> the threads only a scan of every rollout found (None: scanning)
         self._scan_lock = asyncio.Lock()
@@ -1060,6 +1146,7 @@ class CodexHarness(Harness):
 
     def on_config_saved(self, file_id: str) -> None:
         self._models = None
+        self._config_provider = None
         self._skills_cache.clear()
         if self._client and self._client.alive and not self.live_threads:
             asyncio.get_running_loop().create_task(self._client.close())  # restarted with the new config on next use
@@ -1150,16 +1237,26 @@ class CodexHarness(Harness):
         thread/list fails."""
         threads: list[dict[str, Any]] = []
         cursor = None
+        mine = await self._listed_provider()
         for _ in range(10):
-            params: dict[str, Any] = {"cwd": cwds, "sourceKinds": SOURCE_KINDS, "limit": 100, "useStateDbOnly": not scan}
+            params: dict[str, Any] = {"cwd": cwds, "sourceKinds": SOURCE_KINDS, "limit": 100, "useStateDbOnly": not scan, "modelProviders": []}
             if cursor:
                 params["cursor"] = cursor
             res = await self.client.request("thread/list", params, timeout=120 if scan else 30)
-            threads += res.get("data") or []
+            threads += [t for t in res.get("data") or [] if mine(t)]
             cursor = res.get("nextCursor")
             if not cursor:
                 break
         return threads
+
+    async def _listed_provider(self) -> Callable[[dict[str, Any]], bool]:
+        """Which threads Atrium lists, by their model provider: config.toml's (what thread/list gives when not told), and
+        those of Atrium's model providers (providers.py), which config.toml doesn't name."""
+        if self._config_provider is None or time.time() - self._config_provider[0] > 60:
+            cfg = (await self.client.request("config/read", {}, timeout=30)).get("config") or {}
+            self._config_provider = (time.time(), cfg.get("model_provider") or "openai")
+        default = self._config_provider[1]
+        return lambda t: t.get("modelProvider") == default or str(t.get("modelProvider") or "").startswith(PROVIDER_PREFIX)
 
     async def _scan_rollouts(self, project_dir: str, cwds: list[str]) -> None:
         try:
@@ -1206,14 +1303,15 @@ class CodexHarness(Harness):
         # list_sessions gives [] when thread/list fails: that's "can't tell", not "none"
         if not self.available()[0]:
             return False  # none that Atrium would list
-        params = {"cwd": _thread_cwds([directory]), "sourceKinds": SOURCE_KINDS, "limit": 1, "useStateDbOnly": True}
+        params = {"cwd": _thread_cwds([directory]), "sourceKinds": SOURCE_KINDS, "limit": 20, "useStateDbOnly": True, "modelProviders": []}
         try:
+            mine = await self._listed_provider()
             res = await self.client.request("thread/list", params, timeout=30)
         except Exception:
             return None
         # asked of a chat as it is left (the page waits for the answer): a folder Atrium made, where an older Codex's
         # threads can't be. So the index, and what a listing's scan found there, not seconds of reading every rollout
-        return bool(res.get("data") or self._scanned.get(directory))
+        return any(mine(t) for t in res.get("data") or []) or bool(self._scanned.get(directory))
 
     async def list_subagents(self, sessions: list[SessionSummary], roots: list[str]) -> dict[str, list[SubagentSummary]]:
         # thread/list doesn't return sub-agent threads: follow each thread's own spawn events instead
@@ -1644,11 +1742,7 @@ class CodexHarness(Harness):
         started = time.time()
         params: dict[str, Any] = {"cwd": cwd, "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
                                   "developerInstructions": system, "serviceName": "atrium"}
-        if model:
-            params["model"] = model
-        overrides = await capture_config(self.client, capture, cwd, capture and capture.session())
-        if overrides:
-            params["config"] = overrides
+        params.update(await model_params(self.client, capture, cwd, capture and capture.session(), model))
         res = await self.client.request("thread/start", params)
         tid = res["thread"]["id"]
         done: asyncio.Future = asyncio.get_running_loop().create_future()

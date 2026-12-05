@@ -1,12 +1,15 @@
 // Composer building blocks shared by the chat view and the new-agent page:
 // attachments (paste / drop / pick → uploaded to ~/.atrium/uploads), the icon-only harness / permission-mode
-// pickers, the workspace menu, the read-only model chip (and a started agent's harness and workspace), the
-// reasoning-effort slider and the context gauge.
+// pickers, the workspace menu, the model picker (read-only where the model can't change, as a started agent's harness
+// and workspace), the reasoning-effort slider and the context gauge.
 import type { CSSProperties, DependencyList, RefObject } from "react";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Check, ChevronDown, ClipboardList, FilePen, FileText, FolderGit2, GitBranchPlus, Hand, Paperclip, RotateCcw, Shield, ShieldAlert, ShieldCheck, X, createLucideIcon } from "lucide-react";
-import { api, Attachment, Harness, ProjectInfo, SessionRow, Upload } from "../api";
+import {
+  Check, ChevronDown, ClipboardList, FilePen, FileText, FolderGit2, GitBranchPlus, Hand, Paperclip, RotateCcw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, X,
+  createLucideIcon,
+} from "lucide-react";
+import { api, Attachment, Harness, HarnessModel, ProjectInfo, SessionRow, Upload } from "../api";
 import type { Workspace } from "../drafts";
 import { useApp } from "../store";
 import { clsx, relTo, shortPath } from "../util";
@@ -170,6 +173,13 @@ export function MessageAttachments({ items }: { items: Attachment[] }) {
   );
 }
 
+/** A model provider's model ("@<provider>/<model id>", Settings → Model providers): the provider, and the model as it
+ *  names it; null for any other model. */
+export function providerRef(id: string | null | undefined): { provider: string; model: string } | null {
+  const m = /^@([A-Za-z0-9][A-Za-z0-9._-]*)\/([\s\S]+)$/.exec(id ?? "");
+  return m ? { provider: m[1]!, model: m[2]! } : null;
+}
+
 /** The catalog entry for a model id, also when the id carries a routing tag or "[1m]" ("gpt-6.1-sol:tag"). */
 function catalogModel(harness: Harness | undefined, id: string | null | undefined) {
   if (!harness || !id) return undefined;
@@ -294,9 +304,10 @@ export function EffortPicker({ efforts, value, base, onChange, within = ".compos
 /** Short model name: the catalog's label, else e.g. "claude-opus-5-5:tag" → "Opus 5.5". */
 export function modelName(harness: Harness | undefined, id: string | null | undefined): string {
   if (!id) return "Default model";
-  const label = catalogModel(harness, id)?.label;
+  const ref = providerRef(id); // a provider's: its label is the whole id, which says the route; the chip says the model
+  const label = ref ? null : catalogModel(harness, id)?.label;
   if (label) return label;
-  const base = id.split(/[:[]/)[0]!; // drop routing tags and "[1m]"
+  const base = (ref?.model ?? id).split(/[:[]/)[0]!; // drop routing tags and "[1m]"
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   let m = base.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/); // claude-opus-4-1-20250805
   if (m) return `${cap(m[1]!)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
@@ -392,10 +403,15 @@ export function useChatFloor(spare = false) {
   );
 }
 
+/** What the maker's mark is told of a model: the model itself (a provider's as it names it), else the maker of the
+ *  harness's default model. */
+const makerOf = (harness: Harness, model: string | null | undefined) =>
+  providerRef(model)?.model || model || ({ "claude-code": "claude", antigravity: "gemini", grok: "grok" } as Record<string, string>)[harness.id] || null;
+
 /** The model, read-only: its maker's mark + name while the chip row has room, else the mark (name on hover). */
 export function ModelChip({ harness, model, faded }: { harness: Harness; model: string | null | undefined; faded?: boolean }) {
   const name = modelName(harness, model);
-  const maker = model || ({ "claude-code": "claude", antigravity: "gemini", grok: "grok" } as Record<string, string>)[harness.id] || null; // the harness's default model's maker
+  const maker = makerOf(harness, model);
   const ref = useRef<HTMLSpanElement>(null);
   const roomy = useRoomy(ref, [name]);
   const [tipProps, tip] = useTip(
@@ -417,6 +433,123 @@ export function ModelChip({ harness, model, faded }: { harness: Harness; model: 
       </span>
       {tip}
     </span>
+  );
+}
+
+/** The model, picked (a new agent's, an agent's as it works): its maker's mark + name while the chip row has room, else the
+ *  mark (the name on hover). The menu has the config's default, the harness's own models, then each model provider's
+ *  (Settings → Model providers), with a search once there are many. `value` "" = no pick: `base` (the config's) applies. */
+export function ModelPicker({ harness, value, base, onChange, faded }: {
+  harness: Harness; value: string; base?: string | null; onChange: (model: string) => void; faded?: boolean;
+}) {
+  const shown = value || base || "";
+  const name = modelName(harness, shown || null);
+  const ref = providerRef(value);
+  const maker = makerOf(harness, shown);
+  const chip = useRef<HTMLButtonElement>(null);
+  const roomy = useRoomy(chip, [name]);
+  const setSettingsOpen = useApp((s) => s.setSettingsOpen);
+  const [tipProps, tip] = useTip(
+    <>
+      <div>
+        <span className="k">Model:</span> {name}
+      </div>
+      {shown && (ref?.model ?? shown) !== name && <div className="k mono">{ref?.model ?? shown}</div>}
+      <div className="k">{ref ? `from ${ref.provider}` : value ? "picked" : "from config"}</div>
+    </>,
+  );
+  return (
+    <Popover
+      up
+      fitHeight
+      within=".composer-box"
+      width={340}
+      trigger={(open, toggle) => (
+        <button ref={chip} data-fold className={clsx("chip model-chip", !roomy && "icon-chip", open && "open", faded && "faded")} onClick={toggle} aria-label={`Model: ${name}`} {...tipProps}>
+          <ModelIcon model={maker} />
+          {roomy && <span>{name}</span>}
+          <span className="chip model-chip measure" aria-hidden>
+            <ModelIcon model={maker} />
+            <span>{name}</span>
+          </span>
+          {tip}
+        </button>
+      )}
+    >
+      {(close) => (
+        <ModelMenu
+          harness={harness} value={value} base={base}
+          onPick={(m) => (close(), m !== value && onChange(m))}
+          onManage={() => (close(), setSettingsOpen("providers"))}
+        />
+      )}
+    </Popover>
+  );
+}
+
+/** ModelPicker's menu. The search keeps to the top as the list scrolls under it; Enter takes the first model it shows. */
+function ModelMenu({ harness, value, base, onPick, onManage }: {
+  harness: Harness; value: string; base?: string | null; onPick: (model: string) => void; onManage: () => void;
+}) {
+  const providers = useApp((s) => s.meta?.providers) ?? [];
+  const [query, setQuery] = useState("");
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = (m: HarnessModel) => words.every((w) => `${m.label} ${m.id}`.toLowerCase().includes(w));
+  const own = harness.models.filter((m) => !m.provider && m.id);
+  const listed = harness.models.filter((m) => m.provider);
+  const groups = [...providers.map((p) => p.name), ...listed.map((m) => m.provider!).filter((n) => !providers.some((p) => p.name === n))]
+    .filter((n, i, all) => all.indexOf(n) === i);
+  const head = { id: "", label: base ? `Default (${modelName(harness, base)})` : "Default" };
+  const shown = [...(match(head) ? [head] : []), ...own.filter(match), ...groups.flatMap((g) => listed.filter((m) => m.provider === g && match(m)))];
+  const row = (m: HarnessModel, d?: string) => (
+    <button key={m.id || "default"} className={clsx("menu-item pick-item model-item", m.provider && "mono")} onClick={() => onPick(m.id)}>
+      <ModelIcon model={makerOf(harness, m.id || base)} />
+      <div className="grow">
+        <div className="model-label">{m.label}</div>
+        {d && <div className="d">{d}</div>}
+      </div>
+      {m.id === value && <Check size={15} />}
+    </button>
+  );
+  return (
+    <div className="model-menu">
+      {harness.models.length >= 8 && (
+        <label className="model-search">
+          <Search size={13} />
+          <input
+            autoFocus={matchMedia("(hover: hover)").matches} // (a finger's tap would bring up the keyboard over the list)
+            placeholder="Search models"
+            aria-label="Search models"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && shown[0] && onPick(shown[0].id)}
+          />
+        </label>
+      )}
+      {match(head) && row(head, "from the config files")}
+      {own.filter(match).map((m) => row(m, m.description || undefined))}
+      {groups.map((g) => {
+        const info = providers.find((p) => p.name === g);
+        const models = listed.filter((m) => m.provider === g && match(m));
+        if (!models.length && (words.length || !info?.error)) return null;
+        return (
+          <Fragment key={g}>
+            <div className="pick-head model-group">
+              <span className="ellipsis">{g}</span>
+              {info?.loading ? <Spinner /> : <span className="n">{listed.filter((m) => m.provider === g).length}</span>}
+            </div>
+            {info?.error && !words.length && <div className="model-error">{info.error}</div>}
+            {models.map((m) => row(m))}
+          </Fragment>
+        );
+      })}
+      {!shown.length && <div className="model-none">No model matches “{query}”</div>}
+      <div className="menu-sep" />
+      <button className="menu-item pick-item" onClick={onManage}>
+        <Settings2 size={15} />
+        <div className="grow">{groups.length ? "Model providers…" : "Add a model provider…"}</div>
+      </button>
+    </div>
   );
 }
 

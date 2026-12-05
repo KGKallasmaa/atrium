@@ -55,7 +55,7 @@ except ImportError:  # moved in another version of the SDK: list_sessions reads 
 _LITE_READ = _sdk_sessions is not None and all(hasattr(_sdk_sessions, f) for f in (
     "_canonicalize_path", "_find_project_dir", "_get_worktree_paths", "_validate_uuid", "_read_session_lite", "_parse_session_info_from_lite"))
 
-from .. import gitops
+from .. import gitops, providers
 from ..capture import CAPTURE_URL_ENV, FIRST_PARTY_ENV, UPSTREAM_ENV, loopback_env
 from ..config import UPLOADS_DIR
 from .base import (
@@ -120,15 +120,59 @@ def _settings_env(cwd: str) -> dict[str, str]:
     return env
 
 
-def _capture_env(capture: Any, cwd: str, session_id: str | None) -> dict[str, str]:
+# What a model provider's model sets (providers.py): its address and key, Anthropic's own API's switches off, and the
+# model for every role the CLI has one for (its subagents, its small fast model for titles…): the provider may have
+# none of the models the settings name.
+PROVIDER_ENV = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+             "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
+
+
+def _provider_env(pick: providers.Pick) -> dict[str, str]:
+    """Flag-settings env for a provider's model. The key goes as a Bearer token and as x-api-key, whichever the gateway
+    reads; Anthropic's own API takes x-api-key only."""
+    p = pick.provider
+    first_party = p.host == "api.anthropic.com"
+    env = {v: "" for v in PROVIDER_ENV}
+    env["ANTHROPIC_BASE_URL"] = p.anthropic_url
+    if first_party:
+        env["ANTHROPIC_API_KEY"] = p.api_key
+    elif p.api_key:
+        env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_CUSTOM_HEADERS"] = p.api_key, f"x-api-key: {p.api_key}"
+    return {**env, **{v: pick.model for v in MODEL_ENV}}
+
+
+def _session_env(capture: Any, cwd: str, session_id: str | None, model: str | None, leaving: bool = False) -> dict[str, str]:
+    """Flag-settings env for a session on ``model``: a provider's (``_provider_env``), else nothing of its own, its calls
+    then going where the settings say; either way through the capture proxy (``_capture_env``). ``leaving``: the session
+    was on a provider's model, and what that set goes back to the settings' values."""
+    pick = providers.resolve(model)
+    if pick:
+        own = _provider_env(pick)
+    elif leaving:
+        settings = _settings_env(cwd)
+        own = {v: settings.get(v, "") for v in (*PROVIDER_ENV, *MODEL_ENV)}
+    else:
+        own = {}
+    return {**own, **_capture_env(capture, cwd, session_id, own)}
+
+
+def _cli_model(model: str | None) -> str | None:
+    """The model as the CLI is told it: a provider's model by its own id."""
+    pick = providers.resolve(model)
+    return pick.model if pick else model or None
+
+
+def _capture_env(capture: Any, cwd: str, session_id: str | None, over: dict[str, str] | None = None) -> dict[str, str]:
     """Flag-settings env sending the session's API calls through Atrium's capture proxy (capture.py): its address as
     ANTHROPIC_BASE_URL, and loopback in NO_PROXY so the CLI reaches it directly. Also the address it stands for, for the
     processes the agent starts (capture.unwrap_inherited), and, for Anthropic's own API, the CLI's switch that keeps
     it taken for that rather than for a gateway. Empty when capture is off, or when the calls go to Bedrock, Vertex or
-    Foundry, whose endpoints don't take a base URL this way."""
+    Foundry, whose endpoints don't take a base URL this way. ``over``: what the session's own env sets (a provider's)."""
     if not capture:
         return {}
-    env = _settings_env(cwd)
+    env = {**_settings_env(cwd), **(over or {})}
     if any(env.get(v, "").strip().lower() not in ("", "0", "false") for v in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")):
         return {}
     upstream = env.get("ANTHROPIC_BASE_URL") or ""
@@ -319,7 +363,8 @@ class ClaudeLiveSession(LiveSession):
         self._stderr_tail: list[str] = []
         self._commands: list[dict[str, Any]] | None = None  # the CLI's slash commands (initialize response)
         self._command_names: set[str] = set()  # their names and aliases, plus what init messages list
-        self._env = _capture_env(spec.capture, spec.cwd, self.session_id)  # flag-settings env, sent again with every effort change
+        self._env = _session_env(spec.capture, spec.cwd, self.session_id, spec.model)  # flag-settings env, sent again with every effort change
+        self._model, self._effort = spec.model or None, spec.effort or None  # as the CLI last had them
 
     # ---- public API --------------------------------------------------------
     async def start(self) -> None:
@@ -390,6 +435,14 @@ class ClaudeLiveSession(LiveSession):
             self.state = state
             self.emit({"kind": "state", "state": state})
 
+    @staticmethod
+    async def _apply_env(client: ClaudeSDKClient, env: dict[str, str], effort: str | None) -> None:
+        """The flag settings' env, mid-session: shallow-merged into them, so the whole env goes again (without EFFORT_ENV
+        to drop the effort's override). The CLI's next call takes it: its address and key too."""
+        await client._query._send_control_request(  # type: ignore[union-attr]
+            {"subtype": "apply_flag_settings", "settings": {"env": {**env, **({EFFORT_ENV: effort} if effort else {})}}}
+        )
+
     def _stderr(self, line: str) -> None:
         self._stderr_tail = (self._stderr_tail + [line])[-30:]
         log.debug("[%s] %s", self.session_id[:8], line.rstrip())
@@ -411,7 +464,7 @@ class ClaudeLiveSession(LiveSession):
             system_prompt=system_prompt,  # type: ignore[arg-type]
             permission_mode=spec.permission_mode or None,  # type: ignore[arg-type]
             extra_args={"allow-dangerously-skip-permissions": None},  # lets the mode picker switch to bypass mid-session
-            model=spec.model or None,
+            model=_cli_model(spec.model),
             effort=spec.effort or None,  # type: ignore[arg-type]
             settings=_effort_settings(spec.effort, self._env),
             resume=self.session_id if spec.resume else None,
@@ -451,12 +504,18 @@ class ClaudeLiveSession(LiveSession):
                             elif op == "mode":
                                 await client.set_permission_mode(arg)
                             elif op == "model":
-                                await client.set_model(arg)
+                                # another provider (or none): its address, key and models go to the CLI first
+                                was = providers.parse_ref(self._model)
+                                if was or providers.parse_ref(arg):
+                                    env = _session_env(self.spec.capture, self.spec.cwd, self.session_id, arg, leaving=bool(was))
+                                    await self._apply_env(client, env, self._effort)
+                                    self._env = env
+                                # back to the default: the settings' model, said outright (none: the CLI's own picks its default)
+                                await client.set_model(_cli_model(arg) or config_defaults()[0])
+                                self._model = arg
                             elif op == "effort":
-                                # shallow-merged into flag settings: the whole env goes again, without EFFORT_ENV to drop our override
-                                await client._query._send_control_request(  # type: ignore[union-attr]
-                                    {"subtype": "apply_flag_settings", "settings": {"env": {**self._env, **({EFFORT_ENV: arg} if arg else {})}}}
-                                )
+                                await self._apply_env(client, self._env, arg)
+                                self._effort = arg
                             elif op == "close":
                                 fut.set_result(None)
                                 break
@@ -1245,9 +1304,9 @@ class ClaudeCodeHarness(Harness):
             system_prompt=system,
             tools=[],
             max_turns=4,
-            model=model or None,
+            model=_cli_model(model),
             effort=effort or None,
-            settings=_effort_settings(effort, _capture_env(capture, cwd, capture and capture.session())),
+            settings=_effort_settings(effort, _session_env(capture, cwd, capture and capture.session(), model)),
             cwd=cwd,
             output_format={"type": "json_schema", "schema": schema},
             strict_mcp_config=True,
