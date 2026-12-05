@@ -1,11 +1,11 @@
 import type { JSX, MouseEvent, ReactNode } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ArrowUpRight, Brain, ChevronRight, ChevronUp, FoldVertical, GitFork, Goal as GoalIcon, Info, Pencil, Sparkle, Square } from "lucide-react";
-import { api, EditAt, ForkAt, Item, MoveWorkspace, SessionSettings, Upload } from "../api";
+import { ArrowUp, ArrowUpRight, Brain, ChevronRight, ChevronUp, FoldVertical, GitFork, Goal as GoalIcon, Info, Pencil, Send, Sparkle, Square, X } from "lucide-react";
+import { api, EditAt, ForkAt, Item, MoveWorkspace, Queued, SessionSettings, Upload } from "../api";
 import { useApp } from "../store";
 import { EMPTY_REPLY, Workspace, useDrafts } from "../drafts";
 import { clsx, fmtClock, fmtDuration, samePoint } from "../util";
-import { Markdown, Spinner, StreamingMarkdown, useDay } from "../components/ui";
+import { Markdown, Spinner, StreamingMarkdown, useDay, useTip } from "../components/ui";
 import { useOpenCompaction } from "../components/Compactions";
 import { HarnessHandoff } from "../components/HarnessHandoff";
 import { FileLinks } from "../components/FileLinks";
@@ -20,7 +20,7 @@ import { useVoiceInput } from "./Voice";
 import { MessageEditor } from "./MessageEditor";
 import { ScrollAids } from "./ScrollAids";
 import { GoalBar } from "./GoalBar";
-import { Outgoing, newMessageId, post, sentAttachments, useOutbox, useOutgoing } from "./outbox";
+import { Outgoing, newMessageId, pendingUploads, post, sentAttachments, useOutbox, useOutgoing } from "./outbox";
 import { ChatState, updateChat, useChat } from "./chatStore";
 
 type UserItem = Extract<Item, { kind: "user" }>;
@@ -424,6 +424,66 @@ function OutgoingMessage({ o, fork, edit }: { o: Outgoing; fork: boolean; edit: 
   );
 }
 
+/** A message waiting for the turn to end (steering off): where it will land, marked as queued; × takes it back. */
+function QueuedMessage({ m, onTakeBack }: { m: Queued; onTakeBack: () => void }) {
+  return (
+    <div className={clsx("msg-user-row queue-row outgoing", m.error && "failed")}>
+      <div className="queued-tag" data-tip={m.error || "Queued: it goes when the turn ends"}>
+        <ClockMark />
+      </div>
+      <div className={clsx("msg-user", "queued")}>
+        {m.attachments?.length ? <MessageAttachments items={m.attachments} /> : null}
+        {m.text}
+        {m.error ? <div className="queued-error">{m.error}</div> : m.held ? <div className="queued-note">Stopped: it goes with your next message</div> : null}
+      </div>
+      <div className="msg-actions">
+        <button className="icon-btn sm" data-tip="Take it back" aria-label="Take the queued message back" onClick={onTakeBack}>
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The mark on a queued message: a small clock. */
+function ClockMark() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="8" cy="8" r="6.2" />
+      <path d="M8 4.6V8l2.3 1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Steering on or off (settings ui.steer): a message sent while the agent works goes into its turn, or waits for it to
+ *  end. An icon with its tip, like the bar's other controls. */
+function SteerToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  const [tipProps, tip] = useTip(
+    <>
+      <div>
+        <span className="k">Messages sent while the agent works:</span> {on ? "steer its turn" : "queue for after it"}
+      </div>
+      <div className="k">
+        {on
+          ? "It reads the message with its next step and carries on with both; nothing is stopped."
+          : "Each waits until the turn ends, listed in the chat as queued, then starts the next turn."}
+      </div>
+    </>,
+  );
+  return (
+    <button
+      className={clsx("chip icon-chip steer-chip", on && "on")}
+      aria-label={on ? "Steering on: messages sent while the agent works go into its turn" : "Steering off: messages sent while the agent works wait for the turn to end"}
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+      {...tipProps}
+    >
+      {on ? <Send size={14} /> : <ClockMark />}
+      {tip}
+    </button>
+  );
+}
+
 const errorText = (e: unknown) => (e instanceof Error && e.message) || String(e);
 
 /** Info line; a subagent's end links to it (it can land turns after its Agent row, which has a link of its own).
@@ -491,10 +551,14 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
   const project = useApp((s) => s.project);
   const toast = useApp((s) => s.toast);
   const setForkRequest = useApp((s) => s.setForkRequest);
+  const setSteer = useApp((s) => s.setSteer);
+  // steering (settings ui.steer): a message sent while the agent works goes into its turn; off: it waits as queued
+  const steer = meta?.settings.ui?.steer !== false;
   const refreshSessions = useApp((s) => s.refreshSessions);
   const refreshProject = useApp((s) => s.refreshProject);
   // the conversation, kept while other agents are opened (./chatStore): back to it, it shows at once
   const { st, row: loadedRow, settings, loading } = useChat(pid, sid);
+  const queued = st.queued; // messages waiting for the turn to end (steering off)
   const setSt = (fn: (s: ChatState) => ChatState) => updateChat(pid, sid, (c) => ({ ...c, st: fn(c.st) }));
   const setSettings = (fn: (s: SessionSettings) => SessionSettings) => updateChat(pid, sid, (c) => ({ ...c, settings: fn(c.settings) }));
   // the session's row: the store's, else the one loaded with the conversation (the store leaves archived ones out)
@@ -576,7 +640,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, shown.length, streaming, pendingList.length, loading]);
+  }, [items.length, shown.length, queued.length, streaming, pendingList.length, loading]);
   // kept hidden while another agent's chat is open (App's ChatColumn), then shown again: where it was read to (a hidden
   // box loses its scroll position)
   const readTo = useRef<number | null>(null);
@@ -673,6 +737,8 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
     const id = newMessageId();
     const uploads = att.items.flatMap((x) => (x.upload ? [x.upload] : []));
     const command = isCommand(t);
+    // waiting for the turn instead of steering it (a command never waits; nor does a message after one waiting)
+    const queue = !command && (queued.length > 0 || (!steer && running));
     const move = moveTo;
     stick.current = true;
     setText("");
@@ -687,12 +753,39 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
           await refreshSessions(); // its row no longer says gone: the pick has done its job
           if (here.current === sid) setWs(null);
         }
-        return api.send(pid, sid, t, uploads.map((u) => u.id), id);
+        return api.send(pid, sid, t, uploads.map((u) => u.id), id, queue);
       },
-      { error: (e) => toast(errorText(e), "error") },
+      {
+        error: (e) => toast(errorText(e), "error"),
+        // it's waiting in the queue now: the chat lists it there, with its attachments
+        done: queue ? () => useOutbox.getState().drop(sid, [id]) : undefined,
+      },
     );
     if (!matchMedia("(pointer: coarse)").matches) inputRef.current?.focus(); // a finger that tapped send put the keyboard away
   };
+
+  // queued messages taken back (×, or Stop): their text and files go to the reply box again, ahead of what is there
+  const restore = (msgs: { text: string; attachments?: Queued["attachments"] }[]) => {
+    if (!msgs.length) return;
+    const files = msgs.flatMap((m) => m.attachments ?? []);
+    updateReply(sid, (d) => ({
+      text: [...msgs.map((m) => m.text), d.text].filter(Boolean).join("\n\n"),
+      attachments: [...pendingUploads(files.map((a) => ({ id: (a.path || a.name).split("/").pop()!, name: a.name, path: a.path || "", mime: a.mime, size: 0, url: a.url || "" }))), ...d.attachments],
+    }));
+    inputRef.current?.focus();
+  };
+  const takeBack = async (m: Queued) => {
+    try {
+      restore([await api.unqueue(pid, sid, m.id)]);
+    } catch (e) {
+      toast(errorText(e), "error"); // (it went as it ended, most likely)
+    }
+  };
+  const stop = () =>
+    void api.interrupt(pid, sid).then(
+      (r) => r.queued?.length && (restore(r.queued), toast(`${r.queued.length === 1 ? "The queued message is" : `${r.queued.length} queued messages are`} back in the reply box`, "info")),
+      (e) => toast(errorText(e), "error"),
+    );
 
   // the goal bar's buttons: /goal commands, sent as such (what's typed stays)
   const goalCommand = useCallback(
@@ -758,6 +851,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
   const canSend = !handoffTarget && (!!text.trim() || att.ids.length > 0) && !att.uploading && placed && !held(text);
   const slash = useSlashMenu({ text, setText, input: inputRef, skills, commands, onRun: (t) => send(t) });
   const voice = useVoiceInput({ pid, sid, text, setText, input: inputRef });
+  const steerToggle = <SteerToggle on={steer} onChange={(on) => setSteer(on)} />;
   const barRef = useChatFloor(running && !canSend); // the queue button's room while it's away: typing doesn't move the column
 
   return (
@@ -782,6 +876,9 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
               const opens = !hasUser && shown.slice(0, k).every((x) => x.command);
               return <OutgoingMessage key={o.id} o={o} fork={!!forks && !o.command && !opens} edit={!!edits && !o.command} />;
             })}
+            {queued.map((m) => (
+              <QueuedMessage key={m.id} m={m} onTakeBack={() => void takeBack(m)} />
+            ))}
             {streaming && (
               <div className="msg-text stream-cursor">
                 <StreamingMarkdown text={streaming} />
@@ -792,7 +889,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
                 <PermissionCard key={p.id} perm={p} cwd={cwd} onDecide={(d) => decide(p, d)} />
               ))}
             </FileLinks>
-            {(running || shown.length > 0) && !streaming && pendingList.length === 0 && (
+            {(running || shown.length > 0 || queued.length > 0) && !streaming && pendingList.length === 0 && (
               <div className="working-line">
                 <span className="spark">
                   <Sparkle size={15} fill="currentColor" />
@@ -820,7 +917,7 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
               (gone && !ws
                 ? "Its worktree was removed: pick where it continues (below), then reply…"
                 : running
-                  ? harnessId === "codex"
+                  ? steer
                     ? "Steer the running turn…"
                     : "Queue a follow-up…"
                   : "Reply, or / for commands")
@@ -855,15 +952,16 @@ export const ChatView = memo(function ChatView({ pid, sid, cwd, compact, forkabl
             <div className="bar-end">
             <ContextRing used={st.usage?.used} max={st.usage?.max} />
             <EffortPicker efforts={efforts} value={settings.effort} base={baseEffort} onChange={(e) => void setEffort(e)} />
+            {steerToggle}
             {voice.button}
             {running ? (
               <>
                 {canSend && (
-                  <button className="send-btn" onClick={() => send()} title={harnessId === "codex" ? "Steer the running turn" : "Queue message"}>
+                  <button className="send-btn" onClick={() => send()} title={steer ? "Steer the running turn" : "Queue it for when the turn ends"}>
                     <ArrowUp size={17} strokeWidth={2.4} />
                   </button>
                 )}
-                <button className={clsx("send-btn stop")} onClick={() => void api.interrupt(pid, sid)} title="Stop">
+                <button className={clsx("send-btn stop")} onClick={stop} title="Stop">
                   <Square size={13} fill="currentColor" />
                 </button>
               </>

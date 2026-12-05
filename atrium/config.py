@@ -141,8 +141,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "capture": {"enabled": True, "max_mb": 1024},
     # auto_save: the Files editor saves a file a moment after you stop typing, and when you leave it (its toggle in the
     # editor's bar sets this). False: ⌘S or the Save button. completion: its inline completion on (`completion`; the
-    # switch beside that one).
-    "ui": {"theme": "system", "auto_save": True, "completion": True},
+    # switch beside that one). steer: a message sent while the agent works goes into its turn, which reads it with its
+    # next step (the agent carries on with the work and the message); false: it waits for the turn to end and starts
+    # the next one, listed in the chat as queued. The composer's toggle sets it.
+    "ui": {"theme": "system", "auto_save": True, "completion": True, "steer": True},
 }
 
 _ENV_SECRETS = {("web", "serper_api_key"): "SERPER_API_KEY", ("web", "jina_api_key"): "JINA_API_KEY"}

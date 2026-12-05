@@ -33,6 +33,7 @@ from .harness import all_harnesses, get_harness
 from .project import Project, ProjectNotFound, projects
 from .review import ReviewManager
 from .sessions import WorkspaceGone, attachment_from_upload, sessions
+from .harness.util import upload_url
 from .terminal import TerminalError, terminals
 from .todo_agent import TodoAgent
 from .tracker import Tracker
@@ -235,6 +236,9 @@ async def patch_settings(body: dict[str, Any] = Body(...)):
     if not path.startswith(("ui.", "defaults.")):
         raise HTTPException(400, "only ui.* and defaults.* can be patched; edit settings.json for the rest")
     config.set(path, body.get("value"))
+    if path == "ui.steer":  # what every page's chat toggle shows
+        for t in ("ui", "_all"):  # (a page subscribes to "ui" when it opens)
+            hub.publish(t, {"type": "ui", "path": path, "value": body.get("value")})
     return config.public_settings()
 
 
@@ -661,13 +665,22 @@ async def move_session(pid: str, sid: str, body: dict[str, Any] = Body(...)):
 
 @app.post("/api/p/{pid}/sessions/{sid}/send")
 async def send(pid: str, sid: str, body: dict[str, Any] = Body(...)):
-    """{text, attachments, id?}: ``id`` = the one the chat shows the message by while it is sent (sessions.send); the
-    answer's ``id`` is its item's."""
+    """{text, attachments, id?, queue?}: ``id`` = the one the chat shows the message by while it is sent (sessions.send);
+    the answer's ``id`` is its item's. ``queue``: it waits for the running turn to end instead of steering it."""
     text = (body.get("text") or "").strip()
     attachments = [attachment_from_upload(a) for a in body.get("attachments") or []]
     if not text and not attachments:
         raise HTTPException(400, "empty message")
-    return {"ok": True, "id": await sessions.send(P(pid), sid, text, attachments, item_id=body.get("id"))}
+    return {"ok": True, "id": await sessions.send(P(pid), sid, text, attachments, item_id=body.get("id"), queue=bool(body.get("queue")))}
+
+
+@app.delete("/api/p/{pid}/sessions/{sid}/queue/{item_id}")
+async def unqueue(pid: str, sid: str, item_id: str):
+    """Take a queued message off the queue before the agent gets it: its text and attachments come back."""
+    m = sessions.take_back(P(pid), sid, item_id)
+    if m is None:
+        raise HTTPException(404, "that message isn't waiting any more")
+    return {"ok": True, "text": m["text"], "attachments": [{"name": a.name, "path": a.path, "mime": a.mime, "url": upload_url(a.path)} for a in m["attachments"]]}
 
 
 @app.post("/api/p/{pid}/sessions/{sid}/edit")
@@ -698,8 +711,9 @@ async def attach(pid: str, sid: str, body: dict[str, Any] = Body(default={})):
 
 @app.post("/api/p/{pid}/sessions/{sid}/interrupt")
 async def interrupt(pid: str, sid: str):
-    await sessions.interrupt(sid)
-    return {"ok": True}
+    """Stop the agent's turn; ``queued``: the messages that waited for its end, taken off the queue (the chat puts them
+    back in the reply box)."""
+    return {"ok": True, "queued": await sessions.interrupt(sid, take_back=True)}
 
 
 @app.post("/api/p/{pid}/sessions/{sid}/mode")

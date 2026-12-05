@@ -37,7 +37,7 @@ from .todo_agent import todo_note
 
 log = logging.getLogger("atrium.sessions")
 
-TRANSIENT = {"delta", "state"}
+TRANSIENT = {"delta", "state", "queue"}  # (queue: the messages waiting for the turn to end, as the server has them)
 USER_ITEM_ID = re.compile(r"u-[0-9a-f]{12}")  # a message's id as the chat makes it, to show the message while it is sent
 MAX_SNAPSHOTS = 200
 FORGET_EMPTY_WORKTREES = 30 * 86400  # a removed worktree no session is found in is forgotten after this (seconds)
@@ -113,6 +113,10 @@ class SessionManager:
         self._reaper: asyncio.Task | None = None
         self._summary_cache: dict[str, tuple[float, list[SessionSummary]]] = {}
         self._summary_inflight: dict[str, asyncio.Task] = {}
+        # messages waiting for their session's turn to end (``send``'s ``queue``): {id, text, attachments, ts, error?}
+        self.queued: dict[str, list[dict[str, Any]]] = {}
+        self._draining: set[str] = set()
+        self._held: set[str] = set()  # sessions stopped with messages queued: they wait for the user's next message
         for h in all_harnesses():
             h.on_listing_changed = self._listing_changed
 
@@ -244,6 +248,8 @@ class SessionManager:
                     u = h.items[h.index["usage"]]
                     h.project.set_session_meta(h.sid, usage={"used": u.get("used"), "max": u.get("max")})
                 asyncio.get_running_loop().create_task(self._turn_ended(h))
+                if self.queued.get(h.sid):  # the turn queued messages wait for is over
+                    asyncio.get_running_loop().create_task(self._drain(h.project, h.sid, after_turn=True))
                 notifier.turn_ended(h, item)
             hub.publish(topic, {"type": "item", "item": item})
 
@@ -580,6 +586,8 @@ class SessionManager:
             h.sid = h.session.session_id
         spec._sid_box[0] = h.sid  # type: ignore[attr-defined]
         self.live[h.sid] = h
+        if self.queued.get(h.sid):  # it was closed with messages waiting: they go now
+            asyncio.get_running_loop().create_task(self._drain(project, h.sid))
         self.invalidate(project)
         hub.publish(f"project:{project.id}", {"type": "sessions_changed"})
         return h
@@ -881,13 +889,39 @@ class SessionManager:
         hub.publish(f"session:{sid}", {"type": "reload"})  # the chat shows the conversation as it is now
         return await self.send(project, sid, text, attachments, item_id=item_id)
 
-    async def send(self, project: Project, sid: str, text: str, attachments: list[Attachment] | None = None, item_id: str | None = None) -> str:
+    async def send(self, project: Project, sid: str, text: str, attachments: list[Attachment] | None = None, item_id: str | None = None,
+                   queue: bool = False) -> str:
         """Returns the message's chat item id. ``item_id``: the one the chat gave it (``u-`` and 12 hex digits), which
-        shows it from the moment it is sent: its item keeps that id (unless taken), so the chat knows it for that one."""
+        shows it from the moment it is sent: its item keeps that id (unless taken), so the chat knows it for that one.
+
+        Sent while the agent works, a message steers its turn: the harness gives it to the agent within the turn, with
+        its next step. ``queue``: it waits instead, listed in the chat as queued, until the turn ends, and starts the
+        next one (``_drain``); so does every message sent after one still waiting."""
         h = await self.ensure_live(project, sid)
         attachments = attachments or []
-        if not (isinstance(item_id, str) and USER_ITEM_ID.fullmatch(item_id)) or item_id in h.index:
+        self._held.discard(sid)  # (the user carries on: what was held goes, ahead of this)
+        waiting = self.queued.get(sid) or []
+        if not (isinstance(item_id, str) and USER_ITEM_ID.fullmatch(item_id)) or item_id in h.index or any(m["id"] == item_id for m in waiting):
             item_id = f"u-{uuid.uuid4().hex[:12]}"
+        msg = {"id": item_id, "text": text, "attachments": attachments, "ts": time.time()}
+        if queue and (h.state in ("running", "waiting") or waiting):
+            self.queued.setdefault(sid, []).append(msg)
+            self._publish_queue(sid)
+            if h.state not in BUSY:  # (the turn it was to wait for is over): it goes now, after those before it
+                asyncio.get_running_loop().create_task(self._drain(project, sid))
+            return item_id
+        if waiting:  # ahead of it: it waits too (an agent reads the queue in order)
+            self.queued[sid].append(msg)
+            self._publish_queue(sid)
+            if h.state not in BUSY:  # (what they waited for is over: they go first, now)
+                asyncio.get_running_loop().create_task(self._drain(project, sid))
+            return item_id
+        await self._deliver(project, h, item_id, text, attachments)
+        return item_id
+
+    async def _deliver(self, project: Project, h: LiveHandle, item_id: str, text: str, attachments: list[Attachment],
+                       shown: Callable[[], None] | None = None) -> None:
+        """Show the message in the chat (``shown``: then), and give it to the agent."""
         item: Item = {"kind": "user", "id": item_id, "text": text, "ts": time.time()}
         if attachments:
             item["attachments"] = [{"name": a.name, "path": a.path, "mime": a.mime, "url": upload_url(a.path)} for a in attachments]
@@ -897,13 +931,77 @@ class SessionManager:
             h.reported = None
             await self._snapshot(h, "start")
         self._emitter(h)(item)
+        if shown:
+            shown()
         assert h.session
         await h.session.send(text, attachments)
         if h.role == "worker":
-            a = project.board.agent(sid)
+            a = project.board.agent(h.sid)
             if not a or a.get("status") in (None, "idle", "done"):
-                project.board.update_agent(sid, status="working", doing=_short(text, 80) or "Working…", source="atrium")
-        return item_id
+                project.board.update_agent(h.sid, status="working", doing=_short(text, 80) or "Working…", source="atrium")
+
+    # ---- messages waiting for the turn to end ("queue") ------------------------
+    def queue_view(self, sid: str) -> list[dict[str, Any]]:
+        """The session's queued messages as the chat lists them (``held``: stopped, they go with the user's next message)."""
+        held = sid in self._held
+        return [{"id": m["id"], "text": m["text"], "ts": m["ts"], "error": m.get("error"), "held": held,
+                 "attachments": [{"name": a.name, "path": a.path, "mime": a.mime, "url": upload_url(a.path)} for a in m["attachments"]]}
+                for m in self.queued.get(sid) or []]
+
+    def _publish_queue(self, sid: str) -> None:
+        hub.publish(f"session:{sid}", {"type": "item", "item": {"kind": "queue", "id": "queue", "queued": self.queue_view(sid)}})
+
+    def _unqueue(self, sid: str, item_id: str) -> dict[str, Any] | None:
+        q = self.queued.get(sid) or []
+        m = next((m for m in q if m["id"] == item_id), None)
+        if m is None:
+            return None
+        q.remove(m)
+        if not q:
+            self.queued.pop(sid, None)
+            self._held.discard(sid)
+        self._publish_queue(sid)
+        return m
+
+    def take_back(self, project: Project, sid: str, item_id: str) -> dict[str, Any] | None:
+        """Take a queued message off the queue before it goes (to write it again): it, as listed; None if it went."""
+        view = next((m for m in self.queue_view(sid) if m["id"] == item_id), None)
+        if view is None or not self._unqueue(sid, item_id):
+            return None
+        h = self.handle(sid)
+        if self.queued.get(sid) and not (h and h.state in BUSY):  # the one it held up (a failed one) can go now
+            asyncio.get_running_loop().create_task(self._drain(project, sid))
+        return view
+
+    async def _drain(self, project: Project, sid: str, after_turn: bool = False) -> None:
+        """Send the session's first queued message, if its agent isn't busy (``after_turn``: a turn just ended, whatever
+        the agent does since — Codex may go on toward its goal, Grok with a turn of its own: the message steers that one).
+        The turn it starts sends the next when it ends. One that fails stays first, with why, until the next try."""
+        if sid in self._draining or sid in self._held or not self.queued.get(sid):
+            return
+        self._draining.add(sid)
+        m: dict[str, Any] | None = None
+        h: LiveHandle | None = None
+        try:
+            h = await self.ensure_live(project, sid)
+            if h.state in BUSY and not after_turn:
+                return  # its turn's end sends it
+            q = self.queued.get(sid)
+            if not q:
+                return
+            m = q[0]
+            await self._deliver(project, h, m["id"], m["text"], m["attachments"], shown=lambda: self._unqueue(sid, m["id"]))
+        except Exception as e:
+            log.warning("sending a queued message to %s failed: %s", sid, e)
+            why = str(e) or type(e).__name__
+            q = self.queued.get(sid)
+            if q and (m is None or q[0] is m):  # not shown yet: it stays first, with why
+                q[0]["error"] = why
+                self._publish_queue(sid)
+            elif h is not None:  # shown in the chat, but the agent didn't get it
+                self._emitter(h)({"kind": "error", "id": f"err-{uuid.uuid4().hex[:8]}", "text": f"The queued message didn't reach the agent: {why}"})
+        finally:
+            self._draining.discard(sid)
 
     async def commands(self, project: Project, *, sid: str | None = None, harness_id: str | None = None, cwd: str | None = None) -> list[dict[str, Any]]:
         """The slash commands for a session (its own list while it runs), or for a new one of ``harness_id`` in ``cwd``."""
@@ -925,10 +1023,22 @@ class SessionManager:
         h = self.handle(sid)
         return h.streaming if h else ""
 
-    async def interrupt(self, sid: str) -> None:
+    async def interrupt(self, sid: str, take_back: bool = False) -> list[dict[str, Any]]:
+        """Stop the agent's turn. The messages queued for its end don't start the next one: with ``take_back`` they
+        come off the queue and are returned (the chat puts them back in the reply box, as Claude Code's and Codex's
+        terminals do), else they wait for the user's next message."""
+        back: list[dict[str, Any]] = []
+        if self.queued.get(sid):
+            if take_back:
+                back = self.queue_view(sid)
+                self.queued.pop(sid, None)
+                self._publish_queue(sid)
+            else:
+                self._held.add(sid)
         h = self.handle(sid)
         if h and h.session:
             await h.session.interrupt()
+        return back
 
     async def set_mode(self, project: Project, sid: str, mode: str) -> None:
         if project.session_meta(sid).get("role") == "review":
@@ -969,6 +1079,10 @@ class SessionManager:
                 log.exception("close failed for %s", sid)
         h.state = "closed"
         self.live.pop(sid, None)
+        if self.queued.get(sid):  # they never went: they stay listed, with why, and go when the agent runs again
+            for m in self.queued[sid]:
+                m["error"] = m.get("error") or "The agent was closed before this went"
+            self._publish_queue(sid)
         if h.role == "worker":
             h.project.board.update_agent(sid, stats={"live": None})
         hub.publish(f"project:{h.project.id}", {"type": "session_state", "session_id": sid, "state": "closed", "pending": 0})
@@ -1056,14 +1170,16 @@ class SessionManager:
         meta = project.session_meta(sid)
         h = self.live.get(sid)
         if h and h.alive:  # (a copy: it is written out in a thread, while the session goes on)
-            return {"live": True, "state": h.state, "items": h.current(), "pending": list(h.pending), "settings": h.settings()}
+            return {"live": True, "state": h.state, "items": h.current(), "pending": list(h.pending), "settings": h.settings(),
+                    "queued": self.queue_view(sid)}
         settings = {"model": meta.get("model") or "", "effort": meta.get("effort") or "", "mode": meta.get("mode") or ""}
         summary = await self.find_summary(project, sid)
         if not summary and not meta.get("forked_from"):  # never reached the transcript (e.g. failed to start): show what we have
-            return {"live": False, "state": h.state if h else None, "items": h.items if h else [], "pending": [], "settings": settings}
+            return {"live": False, "state": h.state if h else None, "items": h.items if h else [], "pending": [], "settings": settings,
+                    "queued": self.queue_view(sid)}
         harness = get_harness(meta.get("harness") or (summary.harness if summary else "claude-code"))
         items = _with_usage(await harness.load_history(sid, (summary.cwd if summary else None) or meta.get("cwd") or project.path), meta)
-        return {"live": False, "state": None, "items": items, "pending": [], "settings": settings}
+        return {"live": False, "state": None, "items": items, "pending": [], "settings": settings, "queued": self.queue_view(sid)}
 
 
 def _session_name(meta: dict[str, Any], summary: SessionSummary | None) -> str:

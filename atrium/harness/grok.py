@@ -66,6 +66,9 @@ STOP_SUBTYPE = {"end_turn": "success", "cancelled": "interrupted", "max_tokens":
 # (hideFromScrollback). The others (/loop's scheduled prompt…) show what they ask.
 HIDDEN_PROMPTS = ("task-completed-", "subagent-completed-", "workflow-completed-", "notifications-", "goal-summary-",
                   "goal-classifier-nudge-")
+# A message sent into a turn (x.ai/interject) that reached Grok as the turn ended: Grok runs it as a turn of its own,
+# with this prompt id. Atrium showed the message when it was sent.
+INTERJECTED_PROMPT = "interject-fallback-"
 TURN_UPDATES = {"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"}
 READ_TOOLS = {"read_file", "list_dir", "grep", "search_tool", "get_command_or_subagent_output", "scheduler_list"}
 EDIT_TOOLS = {"search_replace", "write"}
@@ -758,7 +761,7 @@ class GrokLiveSession(LiveSession):
         self.mode = spec.permission_mode or "always-approve"
         self.client: AcpClient | None = None
         self._turn: asyncio.Task[None] | None = None
-        self._queue: list[list[dict[str, Any]]] = []  # messages sent while a turn runs
+        self._queue: list[list[dict[str, Any]]] = []  # messages to run as turns of their own once the turn ends
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._tools: dict[str, tuple[str, dict[str, Any]]] = {}  # tool call -> (Grok name, arguments so far)
         self._shown: dict[str, str] = {}  # tool call -> what was last emitted for it
@@ -783,6 +786,8 @@ class GrokLiveSession(LiveSession):
         self._own_done: set[str] = set()  # Grok's own turns that ended (an update about one may still come)
         self._loading = False  # session/load replays the conversation: nothing of it is new
         self._closed = False
+        self._prompting = False  # this turn's session/prompt went (it is at least queued in Grok): a message may steer it
+        self._interjected: list[tuple[str, list[Attachment]]] = []  # sent into the turn, not echoed by Grok yet (taken)
 
     # ---- public API --------------------------------------------------------
     async def start(self) -> None:
@@ -803,11 +808,12 @@ class GrokLiveSession(LiveSession):
         self._set_state("running" if self._own else "idle")  # Grok may carry on by itself as soon as it resumes
 
     async def send(self, text: str, attachments: list[Attachment] | None = None) -> None:
-        prompt = self._prompt(text, attachments or [])
+        attachments = attachments or []
         if self._busy():
-            self._queue.append(prompt)  # runs when the turn ends
+            if not await self._interject(text, attachments):
+                self._queue.append(self._prompt(text, attachments))  # runs when the turn ends
             return
-        self._turn = asyncio.create_task(self._turns_from(prompt), name=f"grok-{self.session_id[:8]}")
+        self._turn = asyncio.create_task(self._turns_from(self._prompt(text, attachments)), name=f"grok-{self.session_id[:8]}")
 
     async def interrupt(self) -> None:
         self._interrupting = True
@@ -991,6 +997,26 @@ class GrokLiveSession(LiveSession):
         """A turn runs: one of Atrium's (its ``session/prompt`` hasn't answered), or one Grok started itself."""
         return bool(self._turn and not self._turn.done()) or self._own is not None
 
+    async def _interject(self, text: str, attachments: list[Attachment]) -> bool:
+        """Send a message into the running turn, as Grok's terminal does mid-turn (x.ai/interject): the agent reads it
+        with its next step; one that reaches it as the turn ends, it runs as a turn of its own (INTERJECTED_PROMPT).
+        False: it can't (a command, which Grok runs only as a prompt; no agent; a CLI without interjections), and the
+        message waits for the turn to end."""
+        if SLASH_RE.fullmatch(text.strip()) or not (self.client and self.client.alive and self._prompting):
+            return False
+        blocks = self._prompt(text, attachments)
+        params: dict[str, Any] = {"sessionId": self.session_id, "text": blocks[0]["text"]}
+        if blocks[1:]:
+            params["content"] = blocks[1:]  # the images
+        self._interjected.append((params["text"], attachments))  # (before it goes: the echo may come before the answer)
+        try:
+            await self.client.request("_x.ai/interject", params, timeout=30)
+        except Exception as e:
+            log.debug("grok: interjecting into %s failed (%s): the message waits for the turn to end", self.session_id, e)
+            self._interjected.pop()
+            return False
+        return True
+
     async def _turns_from(self, prompt: list[dict[str, Any]] | None) -> None:
         while prompt is not None and not self._closed:
             await self._turn_once(prompt)
@@ -1010,6 +1036,7 @@ class GrokLiveSession(LiveSession):
         self._interrupting = self._rejected = self._errored = False
         self._command = self.is_command(str(prompt[0].get("text") or "")) if prompt else False
         subtype, error, reason, turns = "success", None, "end_turn", None
+        self._prompting = False
         while True:
             try:
                 if not self.client or not self.client.alive:
@@ -1020,6 +1047,7 @@ class GrokLiveSession(LiveSession):
                 pid = f"atrium-{uuid.uuid4().hex[:12]}"  # so that a turn Grok starts itself is told apart
                 self._mine.add(pid)
                 sent, noted = self._with_notes(prompt)
+                self._prompting = True  # (from here on, the prompt is on its way or running: a message steers it)
                 try:
                     res = await self.client.request("session/prompt", {"sessionId": self.session_id, "prompt": sent,
                                                                        "_meta": {"promptId": pid}}, timeout=None)
@@ -1045,6 +1073,9 @@ class GrokLiveSession(LiveSession):
             text = "\n\n".join(dict.fromkeys(notes))
             self.emit({"kind": "user", "id": f"u-{uuid.uuid4().hex[:12]}", "text": text, "ts": time.time()})
             prompt = self._prompt(text, [])
+        if reason == "cancelled" and self._interjected:  # Grok drops what the agent hadn't read yet: it runs next
+            self._queue[:0] = [self._prompt(t, a) for t, a in self._interjected]
+        self._interjected = []
         self._finish(reason, subtype, error, turns=turns, duration_ms=int((time.time() - started) * 1000))
         if subtype == "error" and not (self.client and self.client.alive):
             self._set_state("error")  # the agent is gone: the next message starts a new one
@@ -1091,7 +1122,7 @@ class GrokLiveSession(LiveSession):
             self._turns += 1
             self._interrupting = self._rejected = self._errored = self._command = False
         self._own = {"id": pid, "started": time.time()}
-        if isinstance(text, str) and text.strip() and not pid.startswith(HIDDEN_PROMPTS):
+        if isinstance(text, str) and text.strip() and not pid.startswith((*HIDDEN_PROMPTS, INTERJECTED_PROMPT)):
             body, files = user_message_text(text)
             item: Item = {"kind": "user", "id": f"u-{pid}", "text": body, "ts": time.time()}
             if files:
@@ -1122,6 +1153,9 @@ class GrokLiveSession(LiveSession):
             text = "\n\n".join(dict.fromkeys(notes))
             self.emit({"kind": "user", "id": f"u-{uuid.uuid4().hex[:12]}", "text": text, "ts": time.time()})
             self._queue.insert(0, self._prompt(text, []))
+        if reason == "cancelled" and self._interjected and not (self._turn and not self._turn.done()):  # (as _turn_once)
+            self._queue[:0] = [self._prompt(t, a) for t, a in self._interjected]
+            self._interjected = []
         self._next()
 
     def _next(self) -> None:
@@ -1188,6 +1222,11 @@ class GrokLiveSession(LiveSession):
         if k == "turn_completed":
             self._turn_completed(u)
         elif method == "session/update":
+            if k == "user_message_chunk" and self._interjected:  # an interjection the agent took (or runs as a turn)
+                said = str((u.get("content") or {}).get("text") or "")
+                hit = next((i for i, (t, _a) in enumerate(self._interjected) if t and t in said), None)
+                if hit is not None:
+                    del self._interjected[hit]
             self._on_update(k, u, meta)
         elif k == "retry_state":
             if u.get("type") == "retrying":

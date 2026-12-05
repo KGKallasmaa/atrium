@@ -1416,3 +1416,14 @@ details.review-tool > summary::-webkit-details-marker { display: none; }
 .handoff-pickers .bar-chips { flex: 1; }
 .handoff-context { max-height: 28dvh; font-size: var(--fs); }
 .harness-handoff .modal-head h2 { overflow-wrap: anywhere; }
+/* a message waiting for the turn to end (steering off): where it will land, marked as queued; × takes it back */
+.msg-user-row.queue-row { align-items: center; }
+.msg-user-row.queue-row > .msg-user { opacity: 0.75; border: 1px dashed color-mix(in srgb, var(--border-strong) 70%, transparent); background: transparent; }
+.msg-user-row.queue-row.failed > .msg-user { border-color: color-mix(in srgb, var(--err) 55%, transparent); opacity: 1; }
+.msg-user-row.queue-row > .msg-actions { opacity: 1; margin-top: 0; }
+.queued-tag { flex: none; color: var(--muted); display: grid; place-items: center; width: 18px; align-self: center; }
+.queued-error { margin-top: 4px; font-size: 12px; color: var(--err); white-space: normal; }
+/* the steering toggle: lit while messages steer the running turn */
+.composer-bar .chip.steer-chip { color: var(--muted); }
+.composer-bar .chip.steer-chip.on { color: var(--accent-strong); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.queued-note { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: normal; }

@@ -74,6 +74,7 @@ export const sentAttachments = (uploads: Upload[]): Attachment[] => uploads.map(
 export interface Returns {
   error: (e: unknown) => void; // it failed (those after it don't go either: they come back too, without one)
   back?: () => boolean; // its own way back (a changed message: its editor); false, or none: the reply box
+  done?: () => void; // it went, but somewhere else than the chat (a queued message: the chat lists it in the queue)
 }
 
 interface Job extends Returns {
@@ -102,6 +103,7 @@ async function pump(sid: string) {
       try {
         const got = await job.send();
         q.shift();
+        job.done?.();
         // an item under another id (a server from before they were kept, or this one was taken) is shown as the server's
         if (got?.id === job.o.id) useOutbox.getState().sent(sid, job.o.id);
         else useOutbox.getState().drop(sid, [job.o.id]);

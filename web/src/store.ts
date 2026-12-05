@@ -98,6 +98,7 @@ interface AppState {
   setTheme: (t: Theme) => void;
   setAutoSave: (on: boolean) => void; // the Files editor's auto-save (settings.json ui.auto_save)
   setCompletion: (on: boolean) => void; // the Files editor's inline completion (settings.json ui.completion)
+  setSteer: (on: boolean) => void; // a message sent while the agent works goes into its turn (settings.json ui.steer)
   setShowArchived: (v: boolean) => void;
   setPickerOpen: (v: false | "open" | "create") => void;
   setUnsaved: (names: string[]) => void;
@@ -223,6 +224,12 @@ export const useApp = create<AppState>((set, get) => {
         void get().refreshSessions();
         get().refreshProject().catch(() => undefined); // its worktrees: one added or removed while the socket was down went unheard
         set((s) => ({ boardVersion: s.boardVersion + 1, gitVersion: s.gitVersion + 1, trackerVersion: s.trackerVersion + 1, terminalVersion: s.terminalVersion + 1 }));
+      });
+      // the composer's toggle changed elsewhere (another page, the settings file): every page's shows it
+      socket.subscribe("ui", (msg) => {
+        if (msg.type !== "ui" || !get().meta) return;
+        const key = String(msg.path || "").replace(/^ui\./, "");
+        set((s) => ({ meta: { ...s.meta!, settings: { ...s.meta!.settings, ui: { ...s.meta!.settings.ui, [key]: msg.value } } } }));
       });
     },
 
@@ -392,6 +399,14 @@ export const useApp = create<AppState>((set, get) => {
       const put = (v: boolean) => set((s) => (s.meta ? { meta: { ...s.meta, settings: { ...s.meta.settings, ui: { ...s.meta.settings.ui, completion: v } } } } : {}));
       put(on);
       api.patchSetting("ui.completion", on).catch((e: Error) => {
+        put(!on);
+        get().toast(e.message, "error");
+      });
+    },
+    setSteer: (on) => {
+      const put = (v: boolean) => set((s) => (s.meta ? { meta: { ...s.meta, settings: { ...s.meta.settings, ui: { ...s.meta.settings.ui, steer: v } } } } : {}));
+      put(on);
+      api.patchSetting("ui.steer", on).catch((e: Error) => {
         put(!on);
         get().toast(e.message, "error");
       });

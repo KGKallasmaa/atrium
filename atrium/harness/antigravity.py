@@ -75,6 +75,9 @@ CONTEXT_WINDOW = 1_048_576  # Gemini 3.x models
 # the window is known, it compacts at this much of it, where 27% more and an answer (65,536 at most) still fit:
 # 754,974 of 1,048,576. A relay's model without maxTokens keeps the runtime's 256,000: its window may be smaller.
 COMPACT_AT = 0.72
+# A message sent into a running turn reaches the model with the turn's next call. Sent as the turn ends, it starts a run
+# of its own in the runtime instead, which the turn then reads on: it waits this long (seconds) for that run to start.
+STEER_WAIT = 5.0
 # Tools that only read: never asked about. Names as the pre-tool hook sees them (the SDK maps
 # write_to_file to create_file and replace_file_content to edit_file).
 READ_TOOLS = {
@@ -1099,6 +1102,12 @@ def _last_prompt(path: Path | None) -> int | None:
     return max(steps.prompts, default=None) if steps else None
 
 
+def _prompt_steps(path: Path | None) -> list[int]:
+    """The steps of the user's messages in the transcript, in order."""
+    steps = _steps(path)
+    return sorted(steps.prompts) if steps else []
+
+
 def _last_usage(path: Path | None) -> int | None:
     """Tokens in context after the last model call: its input (cached or not) plus output."""
     if not path:
@@ -1227,7 +1236,8 @@ _TOOL_KINDS = {"write_to_file": "edit", "create_file": "edit", "replace_file_con
 
 @dataclass
 class _Run:
-    """One start of a conversation's runtime, as far as its live items can be placed in the transcript."""
+    """One start of a conversation's runtime, as far as its live items can be placed in the transcript. A message sent
+    into a turn while it ran (a steer) opens a part of it as its own message does: both are in ``turns``."""
 
     start: int  # the transcript's last message when it started (-1: none)
     turns: dict[int, int | None] = field(default_factory=dict)  # its turns' messages: their number -> their step (None: not known)
@@ -1237,10 +1247,14 @@ class _Run:
     def copy(self) -> "_Run":
         return _Run(self.start, dict(self.turns), dict(self.marks), self.running)
 
-    def ended(self, live: int, step: int | None) -> None:
-        """Turn ``live`` ended, the transcript's last message being ``step``: its own, if it came after the turn before's."""
-        known = [s for i, s in self.turns.items() if s is not None and i != live]
-        self.turns[live] = step if step is not None and step > max(known, default=self.start) else None
+    def ended(self, live: int, prompts: list[int]) -> None:
+        """Turn ``live`` ended, ``prompts`` being the transcript's messages: its own and those that steered it are the
+        last of them, in order, if they came after the turn before's (else they aren't known)."""
+        opened = sorted(i for i in self.turns if i >= live)  # its message, then those sent into it
+        known = max([s for i, s in self.turns.items() if s is not None and i < live], default=self.start)
+        after = [u for u in prompts if u > known]
+        mine = after[-len(opened):] if len(after) >= len(opened) else [None] * len(opened)
+        self.turns.update(zip(opened, mine))
         self.running = None
 
 
@@ -1262,13 +1276,17 @@ def _call_kind(c: dict[str, Any]) -> str:
 
 
 def _turn_message(run: _Run, prompts: list[int], n: int) -> int | None:
-    """The transcript step of the message of the turn that live item ``n`` of ``run`` is in (None: not known)."""
+    """The transcript step of the message of the turn (or the part of it a steer opened) that live item ``n`` of ``run``
+    is in (None: not known)."""
     opened = [live for live in run.turns if live <= n]
     if not opened:
         return None
     live = max(opened)
-    if run.turns[live] is None and live == run.running:  # its message is the first after the run's last known
-        return next((u for u in prompts if u > max([s for s in run.turns.values() if s is not None], default=run.start)), None)
+    if run.turns[live] is None and run.running is not None and live >= run.running:
+        # in the turn in progress: its messages are the first after the run's last known, in order
+        after = [u for u in prompts if u > max([s for s in run.turns.values() if s is not None], default=run.start)]
+        k = sorted(i for i in run.turns if i >= run.running).index(live)
+        return after[k] if k < len(after) else None
     return run.turns[live]
 
 
@@ -1660,7 +1678,10 @@ class AntigravityLiveSession(LiveSession):
         self._choice = resolve_model(self.model)  # the model and its endpoint, as of the runtime's start
         self._stale = False  # model / effort changed: the runtime restarts before the next turn
         self._turn: asyncio.Task[None] | None = None
-        self._queue: list[Any] = []  # messages sent while a turn runs
+        self._queue: list[Any] = []  # messages to run as turns of their own once the turn ends
+        self._receiving = False  # the turn's steps are being read: a message sent now steers it
+        self._steering: list[Any] = []  # messages sent into the turn that the runtime hasn't shown yet
+        self._steered = 0.0  # when the last of them was sent (time.monotonic)
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._remembered: set[str] = set()  # approvals the user gave for the rest of the session
         self._shown: set[str] = set()  # finished text steps already emitted
@@ -1688,7 +1709,9 @@ class AntigravityLiveSession(LiveSession):
     async def send(self, text: str, attachments: list[Attachment] | None = None) -> None:
         content = self._content(text, attachments or [])
         if self._turn and not self._turn.done():
-            self._queue.append(content)  # runs when the turn ends (the runtime takes one message per turn)
+            if self._receiving and await self._steer(content):
+                return
+            self._queue.append(content)  # (the runtime is being started again, or didn't take it): a turn of its own after this one
             return
         self._turn = asyncio.create_task(self._turns(content), name=f"antigravity-{self.session_id[:8]}")
 
@@ -1733,8 +1756,8 @@ class AntigravityLiveSession(LiveSession):
                 pass
         await self._shut()
         run, live = self._run, self._run.running
-        if live is not None:  # a turn cut short (cancelled, it didn't end): its message, if it was written
-            run.ended(live, await asyncio.to_thread(_last_prompt, transcript_file(self.session_id)))
+        if live is not None:  # a turn cut short (cancelled, it didn't end): its messages, if they were written
+            run.ended(live, await asyncio.to_thread(_prompt_steps, transcript_file(self.session_id)))
         self._set_state("closed")
 
     # ---- runtime -----------------------------------------------------------
@@ -1854,11 +1877,16 @@ class AntigravityLiveSession(LiveSession):
             assert self._agent is not None
             conv = self._agent.conversation
             await conv.send(content)
-            async for step in conv.receive_steps():
-                try:
-                    self._on_step(step)
-                except Exception:
-                    log.exception("Antigravity step not shown")
+            self._receiving = True
+            step = await self._receive(conv)
+            # A message sent as the turn ended starts a run of its own in the runtime, which the turn reads on. Wait
+            # ``STEER_WAIT`` at most for it to start; one the runtime takes is seen here even if it started late.
+            deadline = time.monotonic() + STEER_WAIT
+            while self._steering and not self._closed and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                step = await self._receive(conv)  # (returns at once while the runtime has nothing to show)
+                if step and step.status == StepStatus.ACTIVE:
+                    break  # it runs them now: receive_steps waits for that run to end
         except types.AntigravityCancelledError:
             subtype = "interrupted"
             self.emit({"kind": "system", "id": f"interrupted-{uuid.uuid4().hex[:8]}", "subtype": "interrupted", "text": "Interrupted"})
@@ -1868,9 +1896,14 @@ class AntigravityLiveSession(LiveSession):
             if not self._errored:  # else the error step said it already
                 self.emit({"kind": "error", "id": f"err-{uuid.uuid4().hex[:8]}", "text": error})
             self._stale = True  # a failed turn can leave the runtime's connection closed: start afresh (and re-read the settings)
-        if self._message is not None:  # where its message is in the transcript: the last one there
+        finally:
+            self._receiving = False
+        if self._steering:  # the runtime never showed them: each goes as a turn of its own
+            log.warning("Antigravity didn't take %d message(s) sent into a turn of %s: sending them again", len(self._steering), self.session_id)
+            self._queue[:0], self._steering = self._steering, []
+        if self._message is not None:  # where its messages are in the transcript: the last ones there
             run, live = self._run, self._message
-            run.ended(live, await asyncio.to_thread(_last_prompt, transcript_file(self.session_id)))
+            run.ended(live, await asyncio.to_thread(_prompt_steps, transcript_file(self.session_id)))
         used = await asyncio.to_thread(_last_usage, transcript_file(self.session_id))
         if used:
             self.emit({"kind": "usage", "id": "usage", "used": used, "max": self._choice.window or CONTEXT_WINDOW})
@@ -1884,6 +1917,38 @@ class AntigravityLiveSession(LiveSession):
         if subtype == "error" and not self._alive():
             self._set_state("error")  # the runtime is gone: the next message starts a new one
 
+    async def _receive(self, conv: Any) -> Any:
+        """Show the turn's steps until the runtime is idle; the last one read."""
+        last = None
+        async for step in conv.receive_steps():
+            last = step
+            try:
+                self._on_step(step)
+            except Exception:
+                log.exception("Antigravity step not shown")
+        return last
+
+    async def _steer(self, content: Any) -> bool:
+        """Send a message into the running turn: the model reads it with the turn's next call (the SDK's own send would
+        wait for the turn to end). False: it didn't go."""
+        from google.antigravity.connections.local.local_connection import to_proto_input_content
+        from google.antigravity.proto import localharness_pb2
+
+        conn = self._agent.conversation.connection if self._agent is not None else None
+        put = getattr(conn, "_send_input_event", None)
+        if put is None:
+            return False
+        parts = [to_proto_input_content(c) for c in content]
+        self._steering.append(content)  # (before it goes: the runtime may show it before this returns)
+        self._steered = time.monotonic()
+        try:
+            await put(localharness_pb2.InputEvent(user_input=localharness_pb2.UserInput(parts=parts)))
+        except Exception as e:
+            log.debug("steering %s failed: %s", self.session_id, e)
+            self._steering.remove(content)
+            return False
+        return True
+
     def _on_step(self, step: Any) -> None:
         from google.antigravity.types import StepSource, StepStatus, StepType
 
@@ -1893,6 +1958,10 @@ class AntigravityLiveSession(LiveSession):
             if self._message is None:
                 self._message = self._run.running = step.step_index
                 self._run.turns[step.step_index] = None
+            elif step.step_index not in self._run.turns:  # a message sent into the turn: the steps after it are its part
+                self._run.turns[step.step_index] = None
+                if self._steering:
+                    self._steering.pop(0)
             return  # Atrium showed the message when it was sent
         status, lid = step.status, self._lid(step.id)
         if step.type == StepType.TOOL_CALL:

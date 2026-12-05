@@ -64,8 +64,9 @@ export interface Settings {
   // the Files editor's inline completion (editor/completion.ts): there once a model is set; next_edit: its next edits too
   completion?: { model: string; base_url: string; api_key: boolean; effort: string; max_per_minute?: number; next_edit?: boolean };
   // auto_save: the Files editor saves by itself (FilesPanel), as it is told by the toggle in its bar; completion: its
-  // inline completion on (the switch beside it)
-  ui: { theme: "system" | "light" | "dark"; auto_save?: boolean; completion?: boolean };
+  // inline completion on (the switch beside it); steer: a message sent while the agent works goes into its turn (the
+  // composer's toggle), false: it waits for the turn to end
+  ui: { theme: "system" | "light" | "dark"; auto_save?: boolean; completion?: boolean; steer?: boolean };
   _error?: string | null;
 }
 
@@ -364,8 +365,12 @@ export type Item = (
   | { kind: "delta"; text: string; replay?: boolean } // replay: the reply so far, for a chat shown midway (it replaces)
   | { kind: "state"; state: LiveState }
   | { kind: "usage"; id: string; used: number | null; max: number | null } // context window gauge, latest wins
+  | { kind: "queue"; id: string; queued: Queued[] } // the messages waiting for the turn to end (steering off), latest wins
   | { kind: "goal"; id: string; goal: Goal | null } // the thread's goal (Codex's /goal), latest wins
 ) & { ts?: number };
+
+/** A message sent with steering off: it waits for the turn to end, then goes (sessions.send's queue). */
+export interface Queued { id: string; text: string; ts: number; attachments?: Attachment[]; error?: string; held?: boolean } // held: stopped, it goes with the next message
 
 /** What a Codex thread is told to keep working toward, turn after turn, and how far it got. */
 export interface Goal {
@@ -398,6 +403,7 @@ export interface Snapshot {
   settings: SessionSettings;
   session: SessionRow | null;
   board: BoardAgent | null;
+  queued?: Queued[];
 }
 
 export interface SessionSettings {
@@ -798,14 +804,19 @@ export const api = {
       body,
     ),
   commands: (pid: string, where: { sid?: string; harness?: string; cwd?: string }) => req<SlashCommand[]>("GET", `/api/p/${pid}/commands${q(where)}`),
-  /** `id`: the chat item's id the message gets (outbox), else the server makes one; the answer's is the one it got. */
-  send: (pid: string, sid: string, text: string, attachments: string[] = [], id?: string) =>
-    req<{ ok: boolean; id?: string }>("POST", `/api/p/${pid}/sessions/${sid}/send`, { text, attachments, id }),
+  /** `id`: the chat item's id the message gets (outbox), else the server makes one; the answer's is the one it got.
+   *  `queue`: it waits for the running turn to end instead of steering it (settings ui.steer off). */
+  send: (pid: string, sid: string, text: string, attachments: string[] = [], id?: string, queue?: boolean) =>
+    req<{ ok: boolean; id?: string }>("POST", `/api/p/${pid}/sessions/${sid}/send`, { text, attachments, id, queue }),
+  /** Take a queued message off the queue before the agent gets it: what it was comes back, to write again. */
+  unqueue: (pid: string, sid: string, id: string) =>
+    req<{ ok: boolean; text: string; attachments: Attachment[] }>("DELETE", `/api/p/${pid}/sessions/${sid}/queue/${encodeURIComponent(id)}`),
   /** Change a message already sent: the conversation goes back to just before it and carries on with this one. */
   editMessage: (pid: string, sid: string, at: EditAt, text: string, attachments: string[] = [], id?: string) =>
     req<{ ok: boolean; id?: string }>("POST", `/api/p/${pid}/sessions/${sid}/edit`, { at, text, attachments, id }),
   attach: (pid: string, sid: string) => req("POST", `/api/p/${pid}/sessions/${sid}/attach`, {}),
-  interrupt: (pid: string, sid: string) => req("POST", `/api/p/${pid}/sessions/${sid}/interrupt`),
+  /** Stop the turn; `queued`: the messages that waited for its end, taken off the queue (back to the reply box). */
+  interrupt: (pid: string, sid: string) => req<{ ok: boolean; queued?: Queued[] }>("POST", `/api/p/${pid}/sessions/${sid}/interrupt`),
   setMode: (pid: string, sid: string, mode: string) => req("POST", `/api/p/${pid}/sessions/${sid}/mode`, { mode }),
   setModel: (pid: string, sid: string, model: string) => req("POST", `/api/p/${pid}/sessions/${sid}/model`, { model }),
   setEffort: (pid: string, sid: string, effort: string) => req("POST", `/api/p/${pid}/sessions/${sid}/effort`, { effort }),

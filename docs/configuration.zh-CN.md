@@ -316,6 +316,7 @@ TODO；需要你处理时，它会报告等你。harness、模型和 effort 在 
 | `ui.theme` | `"system"` | 不会被读取：侧边栏主题开关的选择由浏览器记住。 |
 | `ui.auto_save` | `true` | Files 编辑器，以及 Changes 里 diff 可编辑的一侧（按 agent 看和 Working tree），在你停止输入片刻（1 秒）后自动保存；切换到别的文件或面板、关掉标签页、离开页面时立即保存。编辑器工具栏里锁旁边的开关改的就是它。`false`：用 ⌘S 或保存按钮保存。无论开关如何，文件在此期间如果已在磁盘上被改过，都不会被覆盖，编辑器会先问你。二进制文件和已删除的文件，在 diff 里那一侧是只读的。 |
 | `ui.completion` | `true` | Files 编辑器的行内补全（见下文），设了 `completion.model` 才有。编辑器工具栏里的 ✦ 开关改的就是它。 |
+| `ui.steer` | `true` | agent 正在干活时发消息，它是怎么处理的。`true`：直接插进正在跑的这一回合，agent 下一步就会读到，并一边继续手上的活一边照它做（steer，插话）——所以立刻就能被听到，不必等它忙完。`false`：等这一回合结束后再作为下一回合发出去；在那之前聊天里把它列为"排队中"，可以点 × 撤回；点停止时，排队中的消息不会发出，而是放回输入框。四个 harness（Claude Code、Codex、Antigravity、Grok Build）两种都是原生支持的。输入框里的开关改的就是它。 |
 | `completion.model` | `""` | 边打字边给出代码建议的模型，走 `/v1/chat/completions`。`""` = 没有行内补全。推荐 `gpt-6-luna`（见[推荐配置](#推荐配置)）。 |
 | `completion.base_url` | `""` | 它的服务器，带不带 `/v1` 都行，写法同 `voice.base_url`；不会沿用 `voice` 的设置，两者相同也要写上。 |
 | `completion.api_key` | `""` | 以 `Authorization: Bearer …` 发送，为空时不发。和服务器一样是它自己的，不用 `voice.api_key`。`/api/meta` 只说明是否已设置。 |

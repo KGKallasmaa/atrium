@@ -1506,7 +1506,39 @@ def _conversation_items(session_id: str, entries: list[dict[str, Any]]) -> list[
     msgs = asyncio.run(get_session_messages_from_store(cast(SessionStore, _Entries(entries)), session_id))
     times = _entry_times(entries)
     opening = [{**_compact_item(boundary["uuid"], (boundary.get("compactMetadata") or {}).get("trigger")), "ts": times.get(boundary["uuid"])}] if boundary else []
-    return opening + history_items(msgs, _command_outputs(entries), times)
+    return opening + _steered_in(history_items(msgs, _command_outputs(entries), times), entries, times)
+
+
+def _is_steer(entry: dict[str, Any]) -> bool:
+    """A message the user sent into a running turn (a steer): the CLI records it as a ``queued_command`` attachment."""
+    return entry.get("type") == "attachment" and (entry.get("attachment") or {}).get("type") == "queued_command"
+
+
+def _steered_in(items: list[Item], entries: list[dict[str, Any]], times: dict[str, float | None]) -> list[Item]:
+    """Put back the messages the user sent into a running turn (a steer): the CLI records them as ``queued_command``
+    attachments, and the SDK's conversations leave attachments out. The CLI writes one when the turn next calls the
+    model, not when it was sent: each goes before the first item made after it was sent (the transcript's times), as the
+    chat showed it then; an entry with no time goes where its place in the file says."""
+    steers = [e for e in entries if _is_steer(e)]
+    if not steers:
+        return items
+    order = {e["uuid"]: i for i, e in enumerate(entries) if isinstance(e.get("uuid"), str)}
+    out = list(items)
+    shift = 0
+    for e in sorted(steers, key=lambda e: order.get(e.get("uuid") or "", -1)):
+        it = _user_text_item(e["uuid"], str((e.get("attachment") or {}).get("prompt") or ""))
+        if it is None:
+            continue
+        when = times.get(e["uuid"] or "")
+        if when:
+            it["ts"] = when
+            n = next((i for i, x in enumerate(out) if x.get("ts") and x["ts"] > when), len(out))
+        else:  # no time: before the first item made from an entry written after it
+            pos = order.get(e.get("uuid") or "", -1)
+            n = next((i for i, x in enumerate(out) if (order.get(str(x.get("id") or "").split(":", 1)[0]) or -1) > pos), len(out))
+        out.insert(n + (shift if not when else 0), it)
+        shift += 1
+    return out
 
 
 def _resumed(entries: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:

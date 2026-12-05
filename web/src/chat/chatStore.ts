@@ -7,7 +7,7 @@
 // written to elsewhere), it is shown as it was and loaded again; what is unchanged keeps its objects, and what shows it
 // doesn't render again.
 import { useCallback, useSyncExternalStore } from "react";
-import { api, Goal, Item, LiveState, SessionRow, SessionSettings } from "../api";
+import { api, Goal, Item, LiveState, Queued, SessionRow, SessionSettings } from "../api";
 import { socket } from "../ws";
 import { useApp } from "../store";
 import { leftBehind, reclaim, useOutbox } from "./outbox";
@@ -28,11 +28,12 @@ export interface ChatState {
   effort: string | null; // the thread's effort when nothing overrides it, if the harness says (Codex)
   usage: { used: number | null; max: number | null } | null;
   goal: Goal | null; // the thread's goal (Codex)
+  queued: Queued[]; // messages waiting for the turn to end (steering off): the server's queue, latest word wins
 }
 
 export const empty = (): ChatState => ({
   items: [], seen: new Set(), results: {}, pending: {}, resolved: new Set(), streaming: "", state: null, mode: null, model: null, effort: null, usage: null,
-  goal: null,
+  goal: null, queued: [],
 });
 
 /** The chat with `its` applied, in order. What they change is copied once, not once per item: a long conversation's
@@ -57,6 +58,11 @@ export function applyAll(st: ChatState, its: Item[]): ChatState {
       case "goal":
         next.goal = it.goal;
         break;
+      case "queue": {
+        const q = (it as { queued: Queued[] }).queued;
+        next.queued = q;
+        break;
+      }
       case "tool_result":
         (results ??= { ...st.results })[it.id] = it;
         break;
@@ -213,6 +219,7 @@ function load(s: Slot): Promise<void> {
       const pend = new Set(snap.pending);
       st.pending = Object.fromEntries(Object.entries(st.pending).filter(([k]) => pend.has(k) || buffer.some((b) => b.kind === "permission" && b.id === k)));
       st.state = snap.live ? snap.state : null;
+      st.queued = snap.queued ?? [];
       if (!st.model && snap.settings?.model) st.model = snap.settings.model;
       s.ready = true;
       s.failed = false;
