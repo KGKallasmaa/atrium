@@ -2,7 +2,7 @@
 // LSP over one websocket; this maps Monaco's providers onto LSP requests and keeps the server's
 // copy of each open document in sync with its Monaco model.
 import type * as Monaco from "monaco-editor";
-import { monaco } from "../monaco-setup";
+import { monaco, TS_SERVICE_OFF } from "../monaco-setup";
 import { useApp } from "../store";
 import { editorBridge, useEditorStatus } from "../editorStatus";
 import { applyTextEdits } from "../textEdits";
@@ -647,10 +647,7 @@ function registerProviders(language: string, first: Server) {
   // so its completions, hovers and errors would come twice and contradict the server's. Its colouring stays.
   if (language === "typescript" || language === "javascript") {
     const defaults = language === "typescript" ? L.typescript.typescriptDefaults : L.typescript.javascriptDefaults;
-    defaults.setModeConfiguration({
-      completionItems: false, hovers: false, documentSymbols: false, definitions: false, references: false, documentHighlights: false, rename: false,
-      diagnostics: false, documentRangeFormattingEdits: false, signatureHelp: false, onTypeFormattingEdits: false, codeActions: false, inlayHints: false,
-    });
+    defaults.setModeConfiguration(TS_SERVICE_OFF);
   }
 
   if (caps.hoverProvider)

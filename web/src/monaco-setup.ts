@@ -8,6 +8,7 @@ import TsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker"
 import { loader } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import { pythonLanguage } from "./editor/python";
+import { compactNow } from "./layout";
 
 (self as any).MonacoEnvironment = {
   getWorker(_: string, label: string) {
@@ -18,6 +19,19 @@ import { pythonLanguage } from "./editor/python";
     return new EditorWorker();
   },
 };
+
+/** Monaco's own TypeScript / JavaScript service with nothing of it on: its worker never starts. The colouring isn't
+ *  part of it and stays. */
+export const TS_SERVICE_OFF: Monaco.languages.typescript.ModeConfiguration = {
+  completionItems: false, hovers: false, documentSymbols: false, definitions: false, references: false, documentHighlights: false, rename: false,
+  diagnostics: false, documentRangeFormattingEdits: false, signatureHelp: false, onTypeFormattingEdits: false, codeActions: false, inlayHints: false,
+};
+// On a phone it is off from the start. Its worker (TypeScript's compiler, with the DOM's typings) takes some 180 MB from
+// the first .ts or .js file or diff on, until the page goes, and a page that big is what iOS throws away while it is in
+// the background, to load it again when it comes back. A language server, where there is one, still answers. Set before
+// a file opens: Monaco reads it when the language is first used.
+if (compactNow())
+  for (const d of [monaco.languages.typescript.typescriptDefaults, monaco.languages.typescript.javascriptDefaults]) d.setModeConfiguration(TS_SERVICE_OFF);
 
 // Token colours follow VS Code's Light+ / Dark+ (what Pylance users are used to), on Atrium's
 // warm backgrounds. One table drives both the tokenizer scopes and the language server's

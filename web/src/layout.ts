@@ -61,7 +61,8 @@ for (const q of Object.values(queries))
 
 /** The layout right now (outside React). */
 export const layoutNow = (): Layout => current;
-const compactNow = (): boolean => compact;
+/** Whether this is a phone-sized touch screen right now (outside React). */
+export const compactNow = (): boolean => compact;
 
 // one identity, so React keeps the subscription instead of dropping and remaking it every render
 const subscribe = (cb: () => void) => {

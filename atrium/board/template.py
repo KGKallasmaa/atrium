@@ -479,64 +479,86 @@ JS = r"""
     window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.pageYOffset - 16 - (view ? covered() : 0)));
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
-  // Embedded in Atrium: the host pushes fresh HTML and we swap the content in place (keeps scroll).
+  // The board as the server has it now, swapped in where it differs (the scroll stays). Embedded in Atrium the host
+  // pushes it; opened on its own the page fetches it.
+  function take(html, focus){
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    // From a newer Atrium than this page (the host pushes right after a restart): its stylesheet comes in too, or an
+    // open board keeps the old layout, the Home Screen app's until it is closed. A new script can't come in that way:
+    // the page loads again, at the theme it shows, on the agent's page it shows, and with what it was to scroll to.
+    var js = doc.getElementById('board-js'), css = doc.getElementById('board-css'), own = document.getElementById('board-css');
+    if(js && js.textContent !== document.getElementById('board-js').textContent){
+      if(!embedded){ location.reload(); return; }  // on its own: what it was showing is kept as it goes (pagehide)
+      location.replace(location.pathname + '?theme=' + document.documentElement.getAttribute('data-theme') +
+        (view ? '&view=' + encodeURIComponent(view) : '') + (focus ? '&focus=' + encodeURIComponent(JSON.stringify(focus)) : ''));
+      return;
+    }
+    if(css && css.textContent !== own.textContent) own.textContent = css.textContent;
+    var next = doc.querySelector('.wrap'), cur = document.querySelector('.wrap');
+    if(!next || !cur) return;
+    if(emptied(next) === skeleton){
+      // region by region: what is between them, the TODO's input, stays, with what is being typed in it and the
+      // phone's keyboard up
+      var open = {}, mine = {};
+      cur.querySelectorAll('details[id]').forEach(function(d){ open[d.id] = d.open; });
+      regions(cur).forEach(function(r){ mine[r.getAttribute('data-region')] = r; });
+      regions(next).forEach(function(r){
+        var name = r.getAttribute('data-region'), m = mine[name];
+        if(!m) return;
+        if(name === 'pages') syncPages(m, r);
+        else if(r.innerHTML !== last[name] || m.querySelector('.pending')) m.innerHTML = r.innerHTML;
+      });
+      cur.querySelectorAll('details[id]').forEach(function(d){ if(d.id in open) d.open = open[d.id]; });
+    } else {  // laid out differently (a new Atrium): all of it, but for the field being typed in
+      var field = document.getElementById('todo-input'), typing = document.activeElement === field, y = window.pageYOffset;
+      cur.innerHTML = next.innerHTML;  // an agent's page with it: where it was read, before the page went short
+      var fresh = document.getElementById('todo-input');
+      if(field && fresh){ fresh.replaceWith(field); if(typing) field.focus(); }
+    }
+    remember(next);
+    refresh(y);
+    tick();
+    if(focus) focusOn(focus);
+  }
   window.addEventListener('message', function(e){
     var d = e.data || {};
-    if(d.type === 'atrium:board-html' && d.html){
-      var doc = new DOMParser().parseFromString(d.html, 'text/html');
-      // From a newer Atrium than this page (the host pushes right after a restart): its stylesheet comes in too, or an
-      // open board keeps the old layout, the Home Screen app's until it is closed. A new script can't come in that way:
-      // the page loads again, at the theme it shows, on the agent's page it shows, and with what it was to scroll to.
-      var js = doc.getElementById('board-js'), css = doc.getElementById('board-css'), own = document.getElementById('board-css');
-      if(js && js.textContent !== document.getElementById('board-js').textContent){
-        location.replace(location.pathname + '?theme=' + document.documentElement.getAttribute('data-theme') +
-          (view ? '&view=' + encodeURIComponent(view) : '') + (d.focus ? '&focus=' + encodeURIComponent(JSON.stringify(d.focus)) : ''));
-        return;
-      }
-      if(css && css.textContent !== own.textContent) own.textContent = css.textContent;
-      var next = doc.querySelector('.wrap'), cur = document.querySelector('.wrap');
-      if(!next || !cur) return;
-      if(emptied(next) === skeleton){
-        // region by region: what is between them, the TODO's input, stays, with what is being typed in it and the
-        // phone's keyboard up
-        var open = {}, mine = {};
-        cur.querySelectorAll('details[id]').forEach(function(d){ open[d.id] = d.open; });
-        regions(cur).forEach(function(r){ mine[r.getAttribute('data-region')] = r; });
-        regions(next).forEach(function(r){
-          var name = r.getAttribute('data-region'), m = mine[name];
-          if(!m) return;
-          if(name === 'pages') syncPages(m, r);
-          else if(r.innerHTML !== last[name] || m.querySelector('.pending')) m.innerHTML = r.innerHTML;
-        });
-        cur.querySelectorAll('details[id]').forEach(function(d){ if(d.id in open) d.open = open[d.id]; });
-      } else {  // laid out differently (a new Atrium): all of it, but for the field being typed in
-        var field = document.getElementById('todo-input'), typing = document.activeElement === field, y = window.pageYOffset;
-        cur.innerHTML = next.innerHTML;  // an agent's page with it: where it was read, before the page went short
-        var fresh = document.getElementById('todo-input');
-        if(field && fresh){ fresh.replaceWith(field); if(typing) field.focus(); }
-      }
-      remember(next);
-      refresh(y);
-      tick();
-      if(d.focus) focusOn(d.focus);
-    }
+    if(d.type === 'atrium:board-html' && d.html) take(d.html, d.focus);
     if(d.type === 'atrium:theme' && d.theme){ document.documentElement.setAttribute('data-theme', d.theme); }
   });
   if(q.get('view')) openPage(q.get('view'), true);
   if(embedded && q.get('focus')){
     window.addEventListener('load', function(){ try { focusOn(JSON.parse(q.get('focus'))); } catch(err){} });
   }
-  if(window.top === window){  // opened on its own it loads again every 20 s, on the page and with the card picked in it
+  // Opened on its own: what changed comes in every 20 s, and at once when the page shows again. Loaded whole instead, the
+  // page went blank and back every 20 s, which on a phone is a page that keeps reloading. The file itself (no server)
+  // can't be fetched, so that one still loads again. Its agent's page, the card picked in it and where it was read are
+  // kept whenever it goes out of sight, for the load that brings it back (a phone may throw a page away out of sight).
+  if(window.top === window){
     var mark = 'atrium-board-picked:' + location.pathname, kept = {};
     if('scrollRestoration' in history) history.scrollRestoration = 'manual';  // an agent's page is made after the load
     try { kept = JSON.parse(sessionStorage.getItem(mark)) || {}; } catch(err){}
     picked = kept.picked || {};
     if(kept.view && openPage(kept.view, true)){ homeY = kept.homeY || 0; window.scrollTo(0, kept.y || 0); }
     else window.scrollTo(0, (kept.view ? kept.homeY : kept.y) || 0);  // its agent gone (archived): the home, where it was
-    setTimeout(function(){
+    var keep = function(){
       try { sessionStorage.setItem(mark, JSON.stringify({view: view, picked: picked, y: window.pageYOffset, homeY: homeY})); } catch(err){}
-      location.reload();
-    }, 20000);
+    };
+    window.addEventListener('pagehide', keep);
+    document.addEventListener('visibilitychange', function(){ if(document.hidden) keep(); });
+    if(location.protocol === 'file:') setTimeout(function(){ location.reload(); }, 20000);
+    else {
+      var pulling = false, pull = function(){
+        if(pulling || document.hidden) return;
+        pulling = true;
+        fetch(location.href, {cache: 'no-store'}).then(function(r){
+          // logged out: the login page, which comes back here (as the app does); the server away: as it is until it answers
+          if(r.status === 401) location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search));
+          return r.ok ? r.text() : null;
+        }).then(function(html){ if(html && html.indexOf('id="board-js"') >= 0) take(html); }).catch(function(){}).then(function(){ pulling = false; });
+      };
+      setInterval(pull, 20000);
+      document.addEventListener('visibilitychange', pull);
+    }
   }
 })();
 """
