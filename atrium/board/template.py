@@ -547,14 +547,18 @@ JS = r"""
     document.addEventListener('visibilitychange', function(){ if(document.hidden) keep(); });
     if(location.protocol === 'file:') setTimeout(function(){ location.reload(); }, 20000);
     else {
-      var pulling = false, pull = function(){
+      // got: what the last pull brought. The same again (an idle board, most of the time) is not parsed again: on a phone
+      // that is the whole page on the main thread every 20 s. Nothing here waits on it (a TODO's .pending is embedded only)
+      var pulling = false, got = null, pull = function(){
         if(pulling || document.hidden) return;
         pulling = true;
         fetch(location.href, {cache: 'no-store'}).then(function(r){
           // logged out: the login page, which comes back here (as the app does); the server away: as it is until it answers
           if(r.status === 401) location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search));
           return r.ok ? r.text() : null;
-        }).then(function(html){ if(html && html.indexOf('id="board-js"') >= 0) take(html); }).catch(function(){}).then(function(){ pulling = false; });
+        }).then(function(html){
+          if(html && html !== got && html.indexOf('id="board-js"') >= 0){ got = html; take(html); }
+        }).catch(function(){}).then(function(){ pulling = false; });
       };
       setInterval(pull, 20000);
       document.addEventListener('visibilitychange', pull);
