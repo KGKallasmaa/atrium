@@ -13,6 +13,7 @@ import { ProjectPicker } from "./components/Dialogs";
 import { ForkDialog } from "./components/ForkDialog";
 import { useFullscreenElement } from "./components/ui";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { RoadmapModal, SessionRoadmapBar } from "./components/SessionRoadmap";
 import { ChatView } from "./chat/ChatView";
 import { keepChats } from "./chat/chatStore";
 import { SubagentView } from "./chat/SubagentView";
@@ -62,6 +63,8 @@ function SessionHeader() {
   const canFork = meta?.harnesses.find((h) => h.id === s?.harness)?.can_fork !== false;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
+  const [roadmapOpen, setRoadmapOpen] = useState(false);
+  useEffect(() => setRoadmapOpen(false), [sessionId]);
   if (!project || !sessionId) return null;
   const save = async () => {
     setEditing(false);
@@ -70,79 +73,84 @@ function SessionHeader() {
     void refreshSessions();
   };
   const busy = s?.live === "running" || s?.live === "waiting" || s?.live === "starting";
+  const isWorker = !s || s.role === "worker";
   return (
-    <div className="topbar bordered">
-      <div className="t-name">
-        {s && <span className={clsx("dot", statusClass(s))} title={liveLabel(s) || undefined} />}
-        {editing ? (
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => (e.key === "Enter" ? void save() : e.key === "Escape" && setEditing(false))} />
-        ) : (
-          <span className="editable ellipsis" title="Rename agent" onClick={() => (setName(s?.name || s?.title || ""), setEditing(true))}>
-            {s ? displayName(s) : "Session"}
-          </span>
-        )}
-        {s?.branch && (
-          <span className={clsx("pill mono hide-narrow", s.worktree && "accent", s.workspace_gone && "gone")} title={s.workspace_gone ? `${s.cwd} (removed)` : s.cwd}>
-            ⎇ {s.branch}
-          </span>
-        )}
-        {s?.forked_from && (
-          <button
-            className="pill fork-pill"
-            disabled={!s.forked_from.exists}
-            title={`Forked from “${s.forked_from.name || "another agent"}”${s.forked_from.exists ? " — open it" : " (deleted since)"}`}
-            onClick={() => selectSession(s.forked_from!.session)}
-          >
-            <GitFork size={11} />
-            <span className="hide-narrow ellipsis">{s.forked_from.name || "fork"}</span>
+    <>
+      <div className="topbar bordered">
+        <div className="t-name">
+          {s && <span className={clsx("dot", statusClass(s))} title={liveLabel(s) || undefined} />}
+          {editing ? (
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => (e.key === "Enter" ? void save() : e.key === "Escape" && setEditing(false))} />
+          ) : (
+            <span className="editable ellipsis" title="Rename agent" onClick={() => (setName(s?.name || s?.title || ""), setEditing(true))}>
+              {s ? displayName(s) : "Session"}
+            </span>
+          )}
+          {s?.branch && (
+            <span className={clsx("pill mono hide-narrow", s.worktree && "accent", s.workspace_gone && "gone")} title={s.workspace_gone ? `${s.cwd} (removed)` : s.cwd}>
+              ⎇ {s.branch}
+            </span>
+          )}
+          {s?.forked_from && (
+            <button
+              className="pill fork-pill"
+              disabled={!s.forked_from.exists}
+              title={`Forked from “${s.forked_from.name || "another agent"}”${s.forked_from.exists ? " — open it" : " (deleted since)"}`}
+              onClick={() => selectSession(s.forked_from!.session)}
+            >
+              <GitFork size={11} />
+              <span className="hide-narrow ellipsis">{s.forked_from.name || "fork"}</span>
+            </button>
+          )}
+        </div>
+        <div className="actions">
+          {canFork && (
+            <button
+              className="icon-btn"
+              disabled={busy}
+              onClick={() => setForkRequest({ sid: sessionId, at: null })}
+              title={busy ? "Fork — wait for the turn to end (or stop it); or fork from an earlier message" : "Fork this conversation (try another idea in parallel)"}
+            >
+              <GitFork size={15} />
+            </button>
+          )}
+          <button className="icon-btn" onClick={() => reviewChanges(sessionId)} title="Review this agent's changes">
+            <FileDiff size={15} />
           </button>
-        )}
-      </div>
-      <div className="actions">
-        {canFork && (
+          {s?.live ? (
+            <button className="icon-btn" title="Detach (stop the agent process; the session stays resumable)" onClick={() => void api.closeSession(project.id, sessionId).then(refreshSessions)}>
+              <Unplug size={15} />
+            </button>
+          ) : (
+            <button
+              className="icon-btn"
+              title={s?.workspace_gone ? "Its worktree was removed: pick where it continues in the reply box" : "Attach (resume the session now)"}
+              disabled={s?.workspace_gone}
+              onClick={() => void api.attach(project.id, sessionId).then(refreshSessions).catch((e) => toast(e.message, "error"))}
+            >
+              <Plug size={15} />
+            </button>
+          )}
           <button
             className="icon-btn"
-            disabled={busy}
-            onClick={() => setForkRequest({ sid: sessionId, at: null })}
-            title={busy ? "Fork — wait for the turn to end (or stop it); or fork from an earlier message" : "Fork this conversation (try another idea in parallel)"}
+            title={s?.archived ? "Unarchive" : "Archive"}
+            onClick={async () => {
+              const res = await api.patchSession(project.id, sessionId, { archived: !s?.archived }).catch((e) => void toast(e.message, "error"));
+              const note = tidyNote(res?.worktree);
+              if (note) toast(...note);
+              await refreshSessions();
+              if (!s?.archived) selectSession(null);
+            }}
           >
-            <GitFork size={15} />
+            {s?.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
           </button>
-        )}
-        <button className="icon-btn" onClick={() => reviewChanges(sessionId)} title="Review this agent's changes">
-          <FileDiff size={15} />
-        </button>
-        {s?.live ? (
-          <button className="icon-btn" title="Detach (stop the agent process; the session stays resumable)" onClick={() => void api.closeSession(project.id, sessionId).then(refreshSessions)}>
-            <Unplug size={15} />
-          </button>
-        ) : (
-          <button
-            className="icon-btn"
-            title={s?.workspace_gone ? "Its worktree was removed: pick where it continues in the reply box" : "Attach (resume the session now)"}
-            disabled={s?.workspace_gone}
-            onClick={() => void api.attach(project.id, sessionId).then(refreshSessions).catch((e) => toast(e.message, "error"))}
-          >
-            <Plug size={15} />
-          </button>
-        )}
-        <button
-          className="icon-btn"
-          title={s?.archived ? "Unarchive" : "Archive"}
-          onClick={async () => {
-            const res = await api.patchSession(project.id, sessionId, { archived: !s?.archived }).catch((e) => void toast(e.message, "error"));
-            const note = tidyNote(res?.worktree);
-            if (note) toast(...note);
-            await refreshSessions();
-            if (!s?.archived) selectSession(null);
-          }}
-        >
-          {s?.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-        </button>
-        <CloseChat />
-        <RailToggle />
+          <CloseChat />
+          <RailToggle />
+        </div>
       </div>
-    </div>
+      {isWorker && <SessionRoadmapBar pid={project.id} session={s} onEdit={() => setRoadmapOpen(true)} />}
+      {roadmapOpen && <RoadmapModal key={sessionId} pid={project.id} sid={sessionId} roadmap={s?.roadmap} onClose={() => setRoadmapOpen(false)} />}
+    </>
   );
 }
 

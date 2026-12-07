@@ -25,6 +25,7 @@ from . import __version__, changes, complete, configfiles, fs, gitops, lsp, next
 from .auth import AUTH_PATH, AuthMiddleware, auth
 from .auth import router as auth_router
 from .board import pages as board_pages
+from .board.roadmap_auto import RoadmapAutoInferrer
 from .capture import capture, unwrap_inherited
 from .config import CHATS_DIR, UPLOADS_DIR, config
 from .events import LOST, Subscriber, hub
@@ -50,6 +51,7 @@ _NESTING_VARS = (
 )
 
 _watchers: dict[str, ProjectWatcher] = {}
+roadmap_auto = RoadmapAutoInferrer(sessions)
 
 
 def _on_project_loaded(project: Project) -> None:
@@ -80,6 +82,7 @@ async def lifespan(_app: FastAPI):
     sessions.on_turn_end.append(lambda project, _sid: project.tracker and project.tracker.after_turn())
     sessions.on_turn_end.append(lambda project, sid: project.review and project.review.turn_ended(sid))
     sessions.on_turn_end.append(lambda project, sid: project.todo_agent and project.todo_agent.turn_ended(sid))
+    sessions.on_turn_end.append(roadmap_auto.on_turn_end)
     sessions.start_background()
     transcript_watcher.start()
     await _sweep_chats()
@@ -90,6 +93,7 @@ async def lifespan(_app: FastAPI):
             except Exception:
                 log.exception("failed to load project %s", p["path"])
     yield
+    await roadmap_auto.stop()
     for p in projects.loaded():
         if p.tracker:
             p.tracker.stop()
@@ -480,6 +484,7 @@ async def _forget(pid: str) -> None:
         p.tracker.stop()
     if p and p.todo_agent:
         p.todo_agent.stop()
+    await roadmap_auto.cancel_project(pid)
     w = _watchers.pop(pid, None)
     if w:
         w.stop()
@@ -558,6 +563,7 @@ async def project_info(pid: str, opened: bool = False):
     config.touch_project(pid, opened)
     info = p.describe()
     info["worktrees"] = await gitops.worktrees(p.path) if info["is_git"] else []
+    roadmap_auto.backfill_project(p)
     return info
 
 
@@ -681,11 +687,82 @@ async def patch_session(pid: str, sid: str, body: dict[str, Any] = Body(...)):
         if h:
             h.name = name
     out: dict[str, Any] = {"ok": True}
+    if "roadmap" in body:
+        rm = body["roadmap"]
+        if rm is None or (isinstance(rm, dict) and rm.get("clear")):
+            p.board.clear_roadmap(sid)
+            if sid not in p.deleted:
+                p.set_session_meta(sid, roadmap_auto_disabled=True)
+            out["roadmap"] = None
+        elif isinstance(rm, dict):
+            try:
+                updated = p.board.set_roadmap(
+                    sid,
+                    goal=rm.get("goal") if "goal" in rm else None,
+                    steps=rm.get("steps") if "steps" in rm else None,
+                    append_steps=rm.get("append_steps") if "append_steps" in rm else None,
+                    source="user",
+                )
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            if updated is None:
+                raise HTTPException(404, "session not found")
+            if p.session_meta(sid).get("roadmap_auto_disabled"):
+                p.set_session_meta(sid, roadmap_auto_disabled=False)
+            out["roadmap"] = updated
+        else:
+            raise HTTPException(400, "roadmap must be an object or null")
     if "archived" in body:
         out["worktree"] = await sessions.set_archived(p, sid, bool(body["archived"]))
     sessions.invalidate(p)
     hub.publish(f"project:{pid}", {"type": "sessions_changed"})
     return out
+
+
+@app.put("/api/p/{pid}/sessions/{sid}/roadmap")
+async def put_session_roadmap(pid: str, sid: str, body: dict[str, Any] = Body(...)):
+    """Set or update a session's header roadmap: {goal?, steps?, append_steps?} or {clear: true}."""
+    p = P(pid)
+    if body.get("clear"):
+        p.board.clear_roadmap(sid)
+        if sid not in p.deleted:
+            p.set_session_meta(sid, roadmap_auto_disabled=True)
+        return {"ok": True, "roadmap": None}
+    try:
+        rm = p.board.set_roadmap(
+            sid,
+            goal=body.get("goal") if "goal" in body else None,
+            steps=body.get("steps") if "steps" in body else None,
+            append_steps=body.get("append_steps") if "append_steps" in body else None,
+            source="user",
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if rm is None:
+        raise HTTPException(404, "session not found")
+    if p.session_meta(sid).get("roadmap_auto_disabled"):
+        p.set_session_meta(sid, roadmap_auto_disabled=False)
+    return {"ok": True, "roadmap": rm}
+
+
+@app.delete("/api/p/{pid}/sessions/{sid}/roadmap")
+async def delete_session_roadmap(pid: str, sid: str):
+    p = P(pid)
+    p.board.clear_roadmap(sid)
+    if sid not in p.deleted:
+        p.set_session_meta(sid, roadmap_auto_disabled=True)
+    return {"ok": True, "roadmap": None}
+
+
+@app.post("/api/p/{pid}/sessions/{sid}/roadmap/infer")
+async def infer_session_roadmap(pid: str, sid: str, body: dict[str, Any] | None = Body(default=None)):
+    """Automatically backfill or manually regenerate a session's roadmap from its transcript."""
+    p = P(pid)
+    raw_auto = (body or {}).get("auto")
+    auto = True if raw_auto is None else bool(raw_auto)
+    force = bool((body or {}).get("force", False)) and not auto
+    res = roadmap_auto.ensure(p, sid, auto=auto, force=force)
+    return {"ok": True, **res}
 
 
 @app.post("/api/p/{pid}/sessions/{sid}/workspace")

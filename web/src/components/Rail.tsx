@@ -19,6 +19,7 @@ import { realHover, useCompact, useLayout } from "../layout";
 import { holdTouch } from "../tips";
 import { Popover, useInterval, useTick, useTouchDismiss } from "./ui";
 import { RailSubagents } from "./Subagents";
+import { RoadmapMini } from "./SessionRoadmap";
 import { prefetchChat } from "../chat/chatStore";
 
 export function statusClass(s: Pick<SessionRow, "live" | "pending" | "status">): string {
@@ -155,6 +156,7 @@ function AgentTip({ s, glyph }: { s: SessionRow; glyph?: LucideIcon }) {
           <span style={{ width: `${s.progress}%` }} />
         </div>
       )}
+      {s.roadmap && <RoadmapMini roadmap={s.roadmap} />}
       {text && <div className="tip-body">{text}</div>}
       <div className="tip-foot">
         {s.branch && (
@@ -276,6 +278,7 @@ function AgentsFlyout({ onClose }: { onClose: () => void }) {
             )}
             {s.doing || s.first_prompt || <span className="faint">—</span>}
           </div>
+          {s.roadmap && <RoadmapMini roadmap={s.roadmap} />}
         </div>
       </button>
       <div className="sb-actions">

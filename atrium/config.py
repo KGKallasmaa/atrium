@@ -74,6 +74,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "interval_seconds": 300,
         "after_turn_seconds": 45,  # debounce: re-track shortly after a turn ends
     },
+    # Automatic plain-language Session Roadmap backfill & turn-end refresh (manual Auto / edit always works)
+    "roadmap_auto": {
+        "enabled": True,
+        "chats": False,  # in chats (home page → New chat) too
+    },
     "git_agent": {"harness": "claude-code", "model": ""},
     # Code Review Agent: one read-only review session per agent. auto: review an agent's new changes
     # when it reports its task done or waiting for the human (board.status); the Review button runs

@@ -17,11 +17,102 @@ if TYPE_CHECKING:
     from ..project import Project
 
 STATUSES = ("working", "waiting", "blocked", "done", "idle")
+ROADMAP_STATUSES = ("done", "in_progress", "todo", "blocked")
+_ROADMAP_STATUS_ALIASES = {
+    "done": "done",
+    "complete": "done",
+    "completed": "done",
+    "finished": "done",
+    "in_progress": "in_progress",
+    "in-progress": "in_progress",
+    "in progress": "in_progress",
+    "progress": "in_progress",
+    "working": "in_progress",
+    "active": "in_progress",
+    "doing": "in_progress",
+    "running": "in_progress",
+    "current": "in_progress",
+    "todo": "todo",
+    "pending": "todo",
+    "open": "todo",
+    "not_started": "todo",
+    "not started": "todo",
+    "blocked": "blocked",
+    "failed": "blocked",
+    "error": "blocked",
+}
+ROADMAP_MAX_STEPS = 40
 TIMELINE_MAX = 200
 TODO_DONE_MAX = 100  # done TODOs kept, the latest; open ones are all kept
 TODO_SUGGESTED_MAX = 50  # open suggestions an agent can't add to: the human has a backlog to go through first
 CARD_HISTORY_MAX = 20  # an agent's cards that one published again under their key replaced, the latest (‹ › on the board)
 CARD_HISTORY_SIZE = 100_000  # … and of their HTML no more than this (characters), the oldest going first
+
+
+def _clean_line(text: Any, limit: int) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+def normalize_roadmap(
+    *,
+    goal: str | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    append_steps: list[dict[str, Any]] | None = None,
+    existing: dict[str, Any] | None = None,
+    source: str = "agent",
+) -> dict[str, Any]:
+    """Validate and normalize a session roadmap payload."""
+    prev = existing if isinstance(existing, dict) else {}
+    norm_goal = _clean_line(prev.get("goal") if goal is None else goal, 120)
+
+    if steps is None:
+        raw_steps = list(prev.get("steps")) if isinstance(prev.get("steps"), list) else []
+    else:
+        if not isinstance(steps, list):
+            raise ValueError("steps must be a list")
+        raw_steps = list(steps)
+
+    if append_steps is not None:
+        if not isinstance(append_steps, list):
+            raise ValueError("append_steps must be a list")
+        raw_steps = [*raw_steps, *append_steps]
+
+    norm_steps: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    for item in raw_steps:
+        if len(norm_steps) >= ROADMAP_MAX_STEPS:
+            break
+        if isinstance(item, str):
+            item = {"label": item, "status": "todo"}
+        if not isinstance(item, dict):
+            continue
+        label = _clean_line(item.get("label") or item.get("title") or item.get("name"), 48)
+        if not label:
+            continue
+        raw_status = _clean_line(item.get("status") or "todo", 32).lower()
+        status = _ROADMAP_STATUS_ALIASES.get(raw_status, "todo")
+        raw_id = _clean_line(item.get("id"), 24)
+        n = len(norm_steps) + 1
+        sid_step = raw_id if raw_id and raw_id not in used_ids else f"s{n}"
+        while sid_step in used_ids:
+            n += 1
+            sid_step = f"s{n}"
+        used_ids.add(sid_step)
+        note = _clean_line(item.get("note"), 160)
+        step: dict[str, Any] = {"id": sid_step, "label": label, "status": status}
+        if note:
+            step["note"] = note
+        norm_steps.append(step)
+
+    if not norm_goal and not norm_steps:
+        raise ValueError("roadmap requires a goal or at least one step")
+
+    return {
+        "goal": norm_goal,
+        "steps": norm_steps,
+        "updated_at": time.time(),
+        "source": source if source in ("user", "agent", "tracker", "auto") else "agent",
+    }
 
 
 def _empty() -> dict[str, Any]:
@@ -72,10 +163,18 @@ class BoardStore:
             return copy.deepcopy(a) if a else None
 
     def agent_states(self) -> dict[str, dict[str, Any]]:
-        """What session rows show of each agent (status, progress, doing, stats), without copying the cards."""
+        """What session rows show of each agent (status, progress, doing, roadmap, stats), without copying the cards."""
         with self._lock:
-            return {sid: {"status": a.get("status"), "progress": a.get("progress"), "doing": a.get("doing"), "stats": dict(a["stats"]) if "stats" in a else None}
-                    for sid, a in self.state["agents"].items()}
+            return {
+                sid: {
+                    "status": a.get("status"),
+                    "progress": a.get("progress"),
+                    "doing": a.get("doing"),
+                    "roadmap": copy.deepcopy(a.get("roadmap")) if a.get("roadmap") else None,
+                    "stats": dict(a["stats"]) if "stats" in a else None,
+                }
+                for sid, a in self.state["agents"].items()
+            }
 
     def headline(self) -> str:
         with self._lock:
@@ -166,6 +265,54 @@ class BoardStore:
             if not quiet:  # quiet: caller batches updates and calls rerender() once
                 self._commit("agent", sid)
             return copy.deepcopy(a)
+
+    def set_roadmap(
+        self,
+        sid: str,
+        *,
+        goal: str | None = None,
+        steps: list[dict[str, Any]] | None = None,
+        append_steps: list[dict[str, Any]] | None = None,
+        source: str = "agent",
+        quiet: bool = False,
+    ) -> dict[str, Any] | None:
+        if not sid:
+            raise ValueError("session_id is required")
+        if sid in self.project.deleted:
+            return None
+        with self._lock:
+            existing_agent = self.state["agents"].get(sid)
+            existing_rm = existing_agent.get("roadmap") if isinstance(existing_agent, dict) else None
+            rm = normalize_roadmap(
+                goal=goal,
+                steps=steps,
+                append_steps=append_steps,
+                existing=existing_rm,
+                source=source,
+            )
+            a = self._ensure(sid)
+            if self.project.session_meta(sid).get("archived"):
+                a.setdefault("stats", {})["archived"] = True
+            a["roadmap"] = rm
+            a["updated_at"] = rm["updated_at"]
+            if not quiet:
+                self._commit("roadmap", sid)
+            snapshot = copy.deepcopy(rm)
+            hub.publish(f"project:{self.project.id}", {"type": "session_roadmap", "session_id": sid, "roadmap": snapshot})
+            return snapshot
+
+    def clear_roadmap(self, sid: str) -> bool:
+        if not sid or sid in self.project.deleted:
+            return False
+        with self._lock:
+            a = self.state["agents"].get(sid)
+            if not a or not a.get("roadmap"):
+                return False
+            a.pop("roadmap", None)
+            a["updated_at"] = time.time()
+            self._commit("roadmap", sid)
+            hub.publish(f"project:{self.project.id}", {"type": "session_roadmap", "session_id": sid, "roadmap": None})
+            return True
 
     def publish_card(self, sid: str, title: str, html: str, key: str = "main") -> None:
         """A card under ``key``: one published there before goes to the agent's ``history`` (unless it is the same), where

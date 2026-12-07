@@ -76,6 +76,28 @@ h2 .count{font:500 12px var(--sans);color:var(--muted);background:var(--bg2);bor
 .progress{height:5px;background:var(--bg2);border-radius:99px;overflow:hidden;border:1px solid var(--line)}
 .progress>span{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .4s}
 .st-done .progress>span{background:var(--ok)}
+.rm-tile{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border-radius:9px;background:var(--bg2);border:1px solid var(--line);min-width:0}
+.rm-tile-head{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text2);min-width:0}
+.rm-tile-goal{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.rm-tile-count{flex:none;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rm-tile-track{display:flex;align-items:flex-start;width:100%;min-width:0}
+.rm-tile-node{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px}
+.rm-tile-rail{display:flex;align-items:center;width:100%;height:12px}
+.rm-tile-line{flex:1;height:2px;background:var(--line2)}
+.rm-tile-line.rm-st-done{background:var(--ok)}
+.rm-tile-line.rm-st-none{background:transparent}
+.rm-tile-dot{width:8px;height:8px;border-radius:50%;flex:none;border:1.5px solid var(--line2);background:var(--panel)}
+.rm-tile-dot.rm-st-done{background:var(--ok);border-color:var(--ok)}
+.rm-tile-dot.rm-st-in_progress{background:#E0A100;border-color:#E0A100;box-shadow:0 0 0 2.5px rgba(224,161,0,.25)}
+[data-theme=dark] .rm-tile-dot.rm-st-in_progress{background:#F0BE48;border-color:#F0BE48;box-shadow:0 0 0 2.5px rgba(240,190,72,.28)}
+.rm-tile-dot.rm-st-blocked{background:var(--err);border-color:var(--err)}
+.rm-tile-lbl{width:100%;text-align:center;font-size:10px;line-height:1.2;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px}
+.rm-tile-lbl.rm-st-in_progress{color:var(--text);font-weight:600}
+.rm-tile-lbl.rm-st-done{color:var(--text2)}
+.rm-tile-lbl.rm-st-blocked{color:var(--err)}
+.rm-tile-fold{flex:0 0 auto;min-width:26px;display:flex;flex-direction:column;align-items:center;gap:3px}
+.rm-tile-chip{flex:none;font:600 9px/1 var(--sans);padding:1.5px 4px;border-radius:99px;background:var(--panel);border:1px solid var(--line2);color:var(--muted);font-variant-numeric:tabular-nums}
+.rm-tile-chip.rm-st-done{background:var(--ok-bg);border-color:transparent;color:var(--ok)}
 /* ---- the board has two kinds of page: its home (the agents, the TODO list, the timeline), and one per agent (where it
    stands, its cards, its timeline), which a tap on the agent opens. Only the agent's page being read is in the document:
    the others wait in <template>s, so an id in an agent's card (an SVG's) is never there twice. The board's own parts
@@ -627,10 +649,98 @@ def _versions(a: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 CARDS = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>'
 
 
+def _roadmap_window(steps: list[dict[str, Any]], cap: int = 6) -> tuple[int, int]:
+    """Return [start, end) slice centered on the active step so narrow cards stay readable."""
+    n = len(steps)
+    if n <= cap:
+        return (0, n)
+    focus = next((i for i, s in enumerate(steps) if s.get("status") == "in_progress"), None)
+    if focus is None:
+        focus = next((i for i, s in enumerate(steps) if s.get("status") == "blocked"), None)
+    if focus is None:
+        focus = next((i for i, s in enumerate(steps) if s.get("status") == "todo"), None)
+    if focus is None:
+        focus = n - 1
+    half = (cap - 1) // 2
+    if focus <= half:
+        return (0, cap - 1)
+    if focus >= n - 1 - half:
+        return (n - (cap - 1), n)
+    mid = cap - 2
+    start = focus - mid // 2
+    end = start + mid
+    if start == 1:
+        return (0, cap - 1)
+    if end == n - 1:
+        return (n - (cap - 1), n)
+    return (start, end)
+
+
+def _tile_roadmap(rm: dict[str, Any] | None) -> str:
+    if not isinstance(rm, dict):
+        return ""
+    goal = rm.get("goal") or ""
+    raw_steps = rm.get("steps")
+    steps = [s for s in (raw_steps if isinstance(raw_steps, list) else []) if isinstance(s, dict) and s.get("label")]
+    if not goal and not steps:
+        return ""
+    done = sum(1 for s in steps if s.get("status") == "done")
+    count = f"{done}/{len(steps)}" if steps else ""
+    start, end = _roadmap_window(steps, cap=6)
+    left_hidden = start
+    right_hidden = len(steps) - end
+    nodes = []
+    if left_hidden > 0:
+        left_all_done = all(s.get("status") == "done" for s in steps[:start])
+        chip_cls = "rm-st-done" if left_all_done else ""
+        line_cls = "rm-st-done" if steps[start - 1].get("status") == "done" else ""
+        chip_txt = f"✓{left_hidden}" if left_all_done else f"+{left_hidden}"
+        tip = _e(f"{left_hidden} earlier step{'s' if left_hidden != 1 else ''}")
+        nodes.append(
+            f'<div class="rm-tile-fold" title="{tip}">'
+            f'<div class="rm-tile-rail"><span class="rm-tile-line rm-st-none"></span>'
+            f'<span class="rm-tile-chip {chip_cls}">{chip_txt}</span>'
+            f'<span class="rm-tile-line {line_cls}"></span></div>'
+            f'<span class="rm-tile-lbl">&nbsp;</span></div>'
+        )
+    for i in range(start, end):
+        s = steps[i]
+        st = s.get("status") or "todo"
+        left_cls = "rm-st-none" if i == 0 else ("rm-st-done" if steps[i - 1].get("status") == "done" else "")
+        right_cls = "rm-st-none" if i == len(steps) - 1 else ("rm-st-done" if st == "done" else "")
+        tip = _e(f"{s['label']}" + (f" — {s['note']}" if s.get("note") else ""))
+        st_cls = f"rm-st-{_e(st)}"
+        nodes.append(
+            f'<div class="rm-tile-node" title="{tip}">'
+            f'<div class="rm-tile-rail"><span class="rm-tile-line {left_cls}"></span>'
+            f'<span class="rm-tile-dot {st_cls}"></span>'
+            f'<span class="rm-tile-line {right_cls}"></span></div>'
+            f'<span class="rm-tile-lbl {st_cls}">{_e(s["label"])}</span></div>'
+        )
+    if right_hidden > 0:
+        line_cls = "rm-st-done" if steps[end - 1].get("status") == "done" else ""
+        tip = _e(f"{right_hidden} more step{'s' if right_hidden != 1 else ''}")
+        nodes.append(
+            f'<div class="rm-tile-fold" title="{tip}">'
+            f'<div class="rm-tile-rail"><span class="rm-tile-line {line_cls}"></span>'
+            f'<span class="rm-tile-chip">+{right_hidden}</span>'
+            f'<span class="rm-tile-line rm-st-none"></span></div>'
+            f'<span class="rm-tile-lbl">&nbsp;</span></div>'
+        )
+    track = f'<div class="rm-tile-track">{"".join(nodes)}</div>' if nodes else ""
+    count_html = f'<span class="rm-tile-count">{count}</span>' if count else ""
+    head = (
+        f'<div class="rm-tile-head"><span class="rm-tile-goal" title="{_e(goal)}">{_e(goal or "Roadmap")}</span>'
+        f"{count_html}</div>"
+    )
+    return f'<div class="rm-tile">{head}{track}</div>'
+
+
 def _tile(a: dict[str, Any]) -> str:
     """An agent on the board's home; a tap opens its page."""
     st, name, versions = _status(a), a.get("name") or "Agent", _versions(a)
     prog = int(a.get("progress") or 0)
+    rm_html = _tile_roadmap(a.get("roadmap"))
     latest = ""
     if versions:  # what its page opens on
         n = len(versions)
@@ -640,6 +750,7 @@ def _tile(a: dict[str, Any]) -> str:
 <div class="tile st-{_e(st)}" data-agent="{_e(a.get('session_id'))}" tabindex="0" role="link" aria-label="{_e(name)}: its page">
   <div class="row"><span class="dot"></span><span class="name" title="{_e(name)}">{_e(name)}</span><span class="pill">{_e(STATUS_LABEL.get(st, st))}</span></div>
   <div class="progress" title="{prog}%"><span style="width:{prog}%"></span></div>
+  {rm_html}
   <div class="doing">{_e(a.get('doing')) or '<span class="muted">—</span>'}</div>
   {f'<div class="summary">{_e(a.get("summary"))}</div>' if a.get('summary') else ''}
   {latest}
@@ -681,9 +792,11 @@ def _agent_page(a: dict[str, Any], entries: list[dict[str, Any]]) -> str:
            f'{BACK}<span class="lbl">Board</span></button><span class="pick"><span class="name">{name}</span>{DOWN}'
            f'<select aria-label="Another agent\'s page"></select></span>{pager}</div>')
     prog = int(a.get("progress") or 0)
+    rm_html = _tile_roadmap(a.get("roadmap"))
     head = f"""<header class="agent-head st-{_e(st)}" data-part="head">
   <div class="row"><span class="dot"></span><h1 class="name">{name}</h1><span class="pill">{_e(STATUS_LABEL.get(st, st))}</span></div>
   <div class="progress" title="{prog}%"><span style="width:{prog}%"></span></div>
+  {rm_html}
   <div class="doing">{_e(a.get('doing')) or '<span class="muted">—</span>'}</div>
   {f'<div class="summary">{_e(a.get("summary"))}</div>' if a.get('summary') else ''}
   <div class="foot">{_foot(a)}<button type="button" class="open-chat" data-session="{sid}">Open chat</button></div>
