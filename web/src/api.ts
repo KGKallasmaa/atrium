@@ -8,6 +8,7 @@ export interface HarnessModel {
   default_effort?: string | null;
   provider?: string; // the model provider it comes from (Settings → Model providers), else the harness's own
   model?: string; // a provider's model, as the provider names it
+  unlabelled?: boolean; // a provider's model offered for want of the gateway's labels: not known to work with this harness
 }
 
 /** A model provider as /api/meta sums it up: how many models it gave, what went wrong asking. */
@@ -25,6 +26,7 @@ export interface ProviderInfo {
   gemini_base_url?: string | null;
   key_set: boolean;
   key_hint: string;
+  overrides?: Record<string, string[]>; // model id → the harnesses it goes to, set by hand (an older server: none)
   models: ProviderModel[];
   counts: Record<string, number>; // models per harness id
   fetched_at: number | null;
@@ -36,7 +38,10 @@ export interface ProviderModel {
   id: string;
   label: string;
   apis: string[]; // what the gateway says the model takes (support_apis)
-  harnesses: string[];
+  harnesses: string[]; // where it goes
+  labelled?: boolean; // the gateway says which APIs it takes, in names Atrium knows
+  auto?: string[]; // where its labels (or their absence: every harness) send it, unless set by hand
+  hand?: boolean; // set by hand (the provider's overrides)
 }
 
 /** A provider as the settings form sends it: no api_key keeps the saved key of `key_from` (its name before an edit). */
@@ -46,6 +51,7 @@ export interface ProviderInput {
   api_key?: string;
   key_from?: string;
   gemini_base_url?: string | null;
+  models?: Record<string, string[]>; // model id → the harnesses it goes to, set by hand
 }
 
 export interface Harness {
@@ -153,7 +159,7 @@ export interface Meta {
   auth: boolean; // the login page is on (off: `atrium --no-auth`)
   // model calls recorded (capture.enabled; its proxy started); megabytes stored, and of them kept apart from capture.max_mb
   capture: { enabled: boolean; running: boolean; mb: number; kept_mb: number };
-  features?: string[]; // what an older server didn't do: "quiet_subscriptions" (ws.ts)
+  features?: string[]; // what an older server didn't do: "quiet_subscriptions" (ws.ts), "provider_models" (a provider's models set by hand)
   providers?: ProviderSummary[]; // the model providers (an older server: none)
 }
 

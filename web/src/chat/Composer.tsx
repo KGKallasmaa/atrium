@@ -502,7 +502,7 @@ function ModelMenu({ harness, value, base, onPick, onManage }: {
   const head = { id: "", label: base ? `Default (${modelName(harness, base)})` : "Default" };
   const shown = [...(match(head) ? [head] : []), ...own.filter(match), ...groups.flatMap((g) => listed.filter((m) => m.provider === g && match(m)))];
   const row = (m: HarnessModel, d?: string) => (
-    <button key={m.id || "default"} className={clsx("menu-item pick-item model-item", m.provider && "mono")} onClick={() => onPick(m.id)}>
+    <button key={m.id || "default"} className={clsx("menu-item pick-item model-item", m.provider && "provided")} onClick={() => onPick(m.id)}>
       <ModelIcon model={makerOf(harness, m.id || base)} />
       <div className="grow">
         <div className="model-label">{m.label}</div>
@@ -530,16 +530,20 @@ function ModelMenu({ harness, value, base, onPick, onManage }: {
       {own.filter(match).map((m) => row(m, m.description || undefined))}
       {groups.map((g) => {
         const info = providers.find((p) => p.name === g);
-        const models = listed.filter((m) => m.provider === g && match(m));
+        const all = listed.filter((m) => m.provider === g);
+        const models = all.filter(match);
         if (!models.length && (words.length || !info?.error)) return null;
+        // offered for want of the gateway's labels: said once for a gateway that labels none, else on each such model
+        const unlabelled = all.length > 0 && all.every((m) => m.unlabelled);
         return (
           <Fragment key={g}>
             <div className="pick-head model-group">
               <span className="ellipsis">{g}</span>
-              {info?.loading ? <Spinner /> : <span className="n">{listed.filter((m) => m.provider === g).length}</span>}
+              {info?.loading ? <Spinner /> : <span className="n">{all.length}</span>}
             </div>
             {info?.error && !words.length && <div className="model-error">{info.error}</div>}
-            {models.map((m) => row(m))}
+            {unlabelled && <div className="model-note">The gateway doesn't say which APIs these take: some may not work with {harness.label}</div>}
+            {models.map((m) => row(m, m.unlabelled && !unlabelled ? `Not labelled by the gateway: may not work with ${harness.label}` : undefined))}
           </Fragment>
         );
       })}

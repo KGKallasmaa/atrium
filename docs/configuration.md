@@ -229,6 +229,7 @@ can talk to them, under the provider's name. They are kept in settings.json:
 | `base_url` | The gateway's root; a trailing `/v1` is dropped. |
 | `api_key` | Its key. The page never gets it back: the form shows its last four characters, and keeps it unless you type another. |
 | `gemini_base_url` | Only where the gateway's Gemini API isn't at `<base_url>/gemini`. |
+| `models` | Where a model goes, set by hand: its id → the harnesses, e.g. `{"my-model": ["claude-code", "grok"]}` (`[]`: none), in place of what the gateway's labels give. The form's *Models* list sets it. |
 
 **Which harness gets which model.** A gateway that says which APIs each model takes (`support_apis`, as StepFun's
 models-proxy does) has it offered where it works:
@@ -240,9 +241,17 @@ models-proxy does) has it offered where it works:
 | `chat` | `/v1/chat/completions` | Grok Build (`chat_completions`) |
 | `generate_content` | the Gemini API, at `<base_url>/gemini` | Antigravity |
 
-A list that doesn't say (OpenAI's, Anthropic's, most gateways') goes by the models' names: `claude…` to Claude Code,
-`gpt…`, `o…` and `codex…` to Codex, and every chat model to Grok Build over chat completions. The list follows the key:
-a gateway may list a different set for each key, or none.
+A model the gateway doesn't label (OpenAI's, Anthropic's and most gateways' lists label none) goes to every harness: a
+name says nothing of the APIs a gateway serves a model on, so Atrium doesn't guess. The picker says so under the
+provider's name, or beside the model in a list that labels the others ("may not work with Claude Code"); picked where
+it doesn't work, it fails there with the gateway's error. Only a model that is plainly no chat model (an embedding,
+reranker, moderation, text-to-speech, transcription or DALL·E model, by its name) goes nowhere. Grok Build talks to an
+unlabelled model over chat completions. The list follows the key: a gateway may list a different set for each key, or
+none.
+
+**Changing where a model goes.** In the form, open a provider's *Models*: each model has a button per harness, lit
+where it is offered. A tap changes it for that model, in place of what its labels (or their absence) give, also where
+the gateway labels it wrongly; ↺ goes back to the labels. Saved as the provider's `models`.
 
 **What a picked model does.** That agent's model calls go to the provider, with its key, whatever the harness's own
 files say. Nothing is written to those files:
@@ -255,8 +264,8 @@ files say. Nothing is written to those files:
 - **Codex**: the thread gets a model provider of its own config, `atrium-<name>` (`wire_api = "responses"`, the key
   as a Bearer token and `x-api-key`); the rollout records its name, not its address or key. Atrium lists these threads
   with those of config.toml's provider; `codex resume` outside Atrium doesn't know the provider.
-- **Antigravity**: the provider's Gemini API and key, in place of the settings file's. With providers that have
-  Gemini models, Antigravity is offered even without a key of its own.
+- **Antigravity**: the provider's Gemini API and key, in place of the settings file's. With a provider model known to
+  be for it (labelled `generate_content`, or set to it by hand), Antigravity is offered even without a key of its own.
 - **Grok Build**: the agent's Grok process is given every provider model Grok can use, as custom models (a campaign
   in `GROK_CAMPAIGNS_OVERRIDE`, as for the request capture). On one of them, with no `[models] session_summary` in
   config.toml, the session's titles come from it too.

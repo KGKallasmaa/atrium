@@ -227,7 +227,7 @@ async def meta():
     harnesses = await asyncio.gather(*(_catalog(h) for h in all_harnesses()))
     return {"version": __version__, "harnesses": harnesses, "settings": config.public_settings(), "lsp": await asyncio.to_thread(lsp.available),
             "terminal": terminals.available(), "auth": auth.enabled, "capture": {"enabled": capture.enabled, "running": capture.running, **capture.usage()},
-            "providers": providers.summary(), "features": ["quiet_subscriptions"]}  # what a page can count on that an older server didn't do
+            "providers": providers.summary(), "features": ["quiet_subscriptions", "provider_models"]}  # what a page can count on that an older server didn't do
 
 
 # ---- model providers (providers.py): the settings form, and the picker's lists -----
@@ -259,8 +259,9 @@ async def test_provider(body: dict[str, Any] = Body(...)):
         p = providers.validated([{**body, "name": body.get("name") or "test"}])[0]
     except ValueError as e:
         raise HTTPException(400, str(e))
-    found = await providers.fetch_models(providers.Provider(p["name"], p["base_url"], p["api_key"], p.get("gemini_base_url")))
-    return {"count": len(found), **providers.listing(found)}
+    provider = providers.provider_of(p)
+    found = await providers.fetch_models(provider)
+    return {"count": len(found), **providers.listing(provider, found)}
 
 
 @app.get("/api/settings")

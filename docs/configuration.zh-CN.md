@@ -214,6 +214,7 @@ settings.json 里：
 | `base_url` | 网关的根地址；末尾的 `/v1` 会被去掉。 |
 | `api_key` | 它的 key。页面拿不到 key：表单只显示最后四位，不输入新的就一直沿用原来的。 |
 | `gemini_base_url` | 只在网关的 Gemini API 不在 `<base_url>/gemini` 时才需要填。 |
+| `models` | 手动指定模型给哪些 harness：模型 id → harness 列表，例如 `{"my-model": ["claude-code", "grok"]}`（`[]`：哪里都不给），代替网关标注得出的结果。表单的 *Models* 列表会写它。 |
 
 **哪个 harness 用哪些模型。** 网关如果标明了每个模型支持的接口（`support_apis`，StepFun 的 models-proxy 就是
 这样），模型只出现在能用的地方：
@@ -225,9 +226,15 @@ settings.json 里：
 | `chat` | `/v1/chat/completions` | Grok Build（`chat_completions`） |
 | `generate_content` | Gemini API，在 `<base_url>/gemini` | Antigravity |
 
-没有标明的列表（OpenAI、Anthropic 和大多数网关）按模型名分：`claude…` 给 Claude Code，`gpt…`、`o…`、`codex…`
-给 Codex，所有对话模型都通过 chat completions 给 Grok Build。列表跟着 key 走：同一个网关，不同的 key 可能列出
-不同的模型，也可能一个都没有。
+网关没标明接口的模型（OpenAI、Anthropic 和大多数网关的列表都不标）四个 harness 都给：模型名说明不了网关通过
+哪种接口提供它，所以 Atrium 不猜。选择器会说明这一点：整个来源都没标时写在来源名下面，只有部分没标时写在那个模型
+旁边（“may not work with Claude Code”）。选到不支持的 harness 上，会在那里看到网关的报错。只有从名字就能看出不是
+对话模型的（embedding、reranker、审核、文字转语音、转写、DALL·E）哪里都不给。Grok Build 通过 chat completions
+调用没标明的模型。列表跟着 key 走：同一个网关，不同的 key 可能列出不同的模型，也可能一个都没有。
+
+**手动改模型给哪些 harness。** 在表单里展开来源的 *Models*：每个模型后面每个 harness 一个按钮，亮着表示给它。
+点一下就改这个模型，代替标注（或没有标注）得出的结果，网关标错的也能这样改；↺ 回到按标注。存为这个来源的
+`models`。
 
 **选了来源里的模型会怎样。** 这个 agent 的模型调用都发到那个来源、用它的 key，不管 harness 自己的配置文件怎么写。
 那些文件一个字都不改：
@@ -239,8 +246,8 @@ settings.json 里：
 - **Codex**：线程在自己的配置里得到一个模型提供方 `atrium-<来源名>`（`wire_api = "responses"`，key 作为 Bearer
   token 和 `x-api-key`）；rollout 只记它的名字，不记地址和 key。Atrium 会把这些线程和 config.toml 那个提供方的
   线程一起列出来；在 Atrium 之外用 `codex resume` 找不到这个提供方。
-- **Antigravity**：用来源的 Gemini API 和 key，代替配置文件里的。只要来源里有 Gemini 模型，Antigravity 自己没有
-  key 也会显示为可用。
+- **Antigravity**：用来源的 Gemini API 和 key，代替配置文件里的。只要来源里有确定给它的模型（标了
+  `generate_content`，或手动指定给它），Antigravity 自己没有 key 也会显示为可用。
 - **Grok Build**：agent 的 Grok 进程会拿到来源里所有 Grok 能用的模型，作为自定义模型（通过
   `GROK_CAMPAIGNS_OVERRIDE` 里的一个 campaign，和请求抓取的做法一样）。选的是其中一个、而 config.toml 里没有
   `[models] session_summary` 时，会话标题也由它来写。

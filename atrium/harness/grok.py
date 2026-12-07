@@ -159,7 +159,7 @@ def provider_models(capture: Any, session_id: str | None, env: dict[str, str]) -
         if capture:
             url = capture.base_url("grok", url, env=env, session=session_id, secret=["x-api-key"]) or url
         for m in providers.cached(p):
-            if "grok" not in m.harnesses():
+            if "grok" not in p.harnesses_of(m):
                 continue
             entry: dict[str, Any] = {"model": m.id, "name": m.label, "base_url": url, "api_backend": m.grok_backend()}
             if p.api_key:

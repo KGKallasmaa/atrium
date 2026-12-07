@@ -10,8 +10,11 @@ each model takes (``support_apis``, as StepFun's models-proxy does) has them off
     chat               /v1/chat/completions            Grok Build (``chat_completions``)
     generate_content   the Gemini API (<base>/gemini)  Antigravity
 
-A list that doesn't say (OpenAI's, Anthropic's, most gateways') goes by the models' names: claude… to Claude Code,
-gpt… / o… / codex… to Codex, and every chat model to Grok Build over chat completions.
+A model the gateway doesn't label (OpenAI's, Anthropic's and most gateways' lists don't) is offered to every harness, and
+the picker says it may not work there: a name says nothing of the APIs a gateway serves a model on, so Atrium doesn't
+guess. Only a model that is plainly no chat model (an embedding, reranker, moderation, text-to-speech, transcription or
+DALL·E model, by its name) goes nowhere. Where a model goes can be set by hand, in the provider's ``models`` (Settings → Model providers → Models):
+``{"<model id>": ["claude-code", "grok"]}``, in place of what its labels, or their absence, give.
 
 A model picked from a provider is a ref, ``@<provider>/<model id>``: what an agent's model, a harness's default model
 (``harnesses.<id>.model``) and the Tracker's, the Review and the Git Agent's hold. Each harness resolves it when a
@@ -49,9 +52,8 @@ API_HARNESSES: dict[str, tuple[str, ...]] = {
     "generate_content": ("antigravity",),
 }
 HARNESS_ORDER = ("claude-code", "codex", "antigravity", "grok")
-NOT_CHAT = re.compile(r"embed|whisper|tts|transcri|dall-e|image|audio|moderation|rerank|speech|realtime|search", re.I)
-CLAUDE = re.compile(r"(^|/)claude", re.I)
-OPENAI = re.compile(r"(^|/)(gpt|o\d|codex|chatgpt)", re.I)
+# an unlabelled model that is plainly no chat model: nowhere (a chat model with "image" or "audio" in its name isn't one)
+NOT_CHAT = re.compile(r"embedding|(^|[-_/.:])(embed|whisper|tts|transcribe|dall-e|moderation|rerank)", re.I)
 REASONING = re.compile(r"(^|/)(gpt-5|gpt-6|gpt-7|o\d|codex|grok)", re.I)  # take a reasoning effort
 
 
@@ -65,6 +67,8 @@ class Provider:
     base_url: str  # the gateway's root, without a trailing /v1
     api_key: str = field(default="", repr=False)
     gemini_base_url: str | None = None  # its Gemini API, when not at <base_url>/gemini
+    # model id → the harnesses it is offered to, set by hand (settings.json's ``models``), in place of ``harnesses()``
+    overrides: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @property
     def anthropic_url(self) -> str:
@@ -93,6 +97,15 @@ class Provider:
         """What its model list depends on: the list follows the key."""
         return self.base_url, self.gemini_url, hash(self.api_key)
 
+    def harnesses_of(self, m: ProviderModel) -> tuple[str, ...]:
+        """Where its model is offered: where it was set by hand, else where the gateway's labels say (``m.harnesses()``)."""
+        hand = self.overrides.get(m.id)
+        return hand if hand is not None else m.harnesses()
+
+    def told(self, m: ProviderModel) -> bool:
+        """Whether where its model goes is known (its labels, or set by hand), not every harness for want of labels."""
+        return m.id in self.overrides or m.labelled
+
 
 @dataclass(frozen=True)
 class ProviderModel:
@@ -100,18 +113,19 @@ class ProviderModel:
     label: str
     apis: tuple[str, ...] = ()  # the gateway's support_apis ids; () when it doesn't say
 
+    @property
+    def labelled(self) -> bool:
+        """Whether the gateway says which APIs it takes, in names Atrium knows."""
+        return any(a in API_HARNESSES for a in self.apis)
+
     def harnesses(self) -> tuple[str, ...]:
-        if self.apis:
+        """The harnesses that speak the APIs the gateway says it takes. Unlabelled, every harness: which one it works
+        with can't be told from its name, so it is left to whoever picks it (the picker says so) or to the provider's
+        ``models``. One plainly no chat model, none."""
+        if self.labelled:
             found = {h for a in self.apis for h in API_HARNESSES.get(a, ())}
-        elif NOT_CHAT.search(self.id):
-            found = set()
-        elif CLAUDE.search(self.id):
-            found = {"claude-code", "grok"}
-        elif OPENAI.search(self.id):
-            found = {"codex", "grok"}
-        else:
-            found = {"grok"}
-        return tuple(h for h in HARNESS_ORDER if h in found)
+            return tuple(h for h in HARNESS_ORDER if h in found)
+        return () if NOT_CHAT.search(self.id) else HARNESS_ORDER
 
     def grok_backend(self) -> str:
         """The API Grok Build talks to it over: Responses over chat completions where both work (GPT models refuse tools
@@ -163,8 +177,30 @@ def normalize_url(url: Any) -> str:
 _warned: set[str] = set()
 
 
+def _warn(msg: str) -> None:
+    if msg not in _warned:  # (once: the settings are read again on every page load)
+        _warned.add(msg)
+        log.warning("%s", msg)
+
+
+def overrides_of(raw: Any) -> dict[str, tuple[str, ...]]:
+    """A provider's ``models`` (model id → the harnesses it goes to) as Provider keeps it: the harness ids Atrium knows, in
+    its order. Raises ValueError when it isn't that shape."""
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("models maps a model id to the harnesses it goes to")
+    out: dict[str, tuple[str, ...]] = {}
+    for mid, hs in raw.items():
+        if not isinstance(mid, str) or not mid.strip() or not isinstance(hs, list) or not all(isinstance(h, str) for h in hs):
+            raise ValueError(f"models: {mid!r} isn't a model id with a list of harnesses")
+        out[mid.strip()] = tuple(h for h in HARNESS_ORDER if h in hs)
+    return out
+
+
 def configured() -> list[Provider]:
-    """The providers in settings.json, in their order; a malformed entry is left out (and logged once)."""
+    """The providers in settings.json, in their order; a malformed entry is left out, a malformed ``models`` taken as none
+    (each logged once)."""
     raw = config.get("providers") or []
     out: list[Provider] = []
     seen: set[str] = set()
@@ -178,14 +214,16 @@ def configured() -> list[Provider]:
             if name in seen:
                 raise ValueError(f"a second provider named {name}")
             gemini = p.get("gemini_base_url")
+            try:
+                hand = overrides_of(p.get("models"))
+            except ValueError as e:
+                _warn(f"providers[{i}] ({name}): {e}; where its models go is left to their labels")
+                hand = {}
             out.append(Provider(name, normalize_url(p.get("base_url")), str(p.get("api_key") or "").strip(),
-                                normalize_url(gemini) if gemini else None))
+                                normalize_url(gemini) if gemini else None, hand))
             seen.add(name)
         except ValueError as e:
-            msg = f"providers[{i}] left out: {e}"
-            if msg not in _warned:
-                _warned.add(msg)
-                log.warning("%s", msg)
+            _warn(f"providers[{i}] left out: {e}")
     return out
 
 
@@ -334,8 +372,9 @@ def warm() -> None:
 
 
 def offers(harness: str) -> bool:
-    """Whether a provider's models, as last fetched, include one for ``harness``."""
-    return any(harness in m.harnesses() for p in configured() for m in cached(p))
+    """Whether a provider's models, as last fetched, include one known to be for ``harness`` (its labels, or set by hand):
+    unlabelled models are offered to every harness, and say nothing of whether one works with it."""
+    return any(harness in p.harnesses_of(m) and p.told(m) for p in configured() for m in cached(p))
 
 
 def forget(keep: set[str]) -> None:
@@ -345,8 +384,11 @@ def forget(keep: set[str]) -> None:
 
 
 def catalog_entry(provider: Provider, m: ProviderModel, harness: str) -> dict[str, Any]:
-    """A provider's model as one of a harness's models (``Harness.catalog``'s entries)."""
+    """A provider's model as one of a harness's models (``Harness.catalog``'s entries). ``unlabelled``: offered for want of
+    labels, not known to work with the harness."""
     entry: dict[str, Any] = {"id": make_ref(provider.name, m.id), "label": m.label, "provider": provider.name, "model": m.id}
+    if not provider.told(m):
+        entry["unlabelled"] = True
     if harness == "grok":  # Grok Build takes an effort for the models told so (grok.py)
         entry["efforts"] = ["low", "medium", "high"] if REASONING.search(m.id) else []
     return entry
@@ -363,7 +405,7 @@ async def merge_into(d: dict[str, Any]) -> None:
     seen = {m.get("id") for m in out}
     for p, e in zip(providers, entries):
         for m in e.models:
-            if hid in m.harnesses():
+            if hid in p.harnesses_of(m):
                 entry = catalog_entry(p, m, hid)
                 if entry["id"] not in seen:
                     seen.add(entry["id"])
@@ -371,13 +413,18 @@ async def merge_into(d: dict[str, Any]) -> None:
     d["models"] = out
 
 
-def listing(found: list[ProviderModel]) -> dict[str, Any]:
-    """A list of models as the settings form shows it: each with the harnesses it goes to, and how many each gets."""
+def listing(provider: Provider, found: list[ProviderModel]) -> dict[str, Any]:
+    """A provider's list as the settings form shows it: each model with where it goes (``harnesses``; ``auto``: where its
+    labels, or their absence, send it; ``hand``: set by hand), and how many each harness gets."""
     counts: dict[str, int] = {}
+    rows = []
     for m in found:
-        for h in m.harnesses():
+        hs = provider.harnesses_of(m)
+        for h in hs:
             counts[h] = counts.get(h, 0) + 1
-    return {"models": [{"id": m.id, "label": m.label, "apis": list(m.apis), "harnesses": list(m.harnesses())} for m in found], "counts": counts}
+        rows.append({"id": m.id, "label": m.label, "apis": list(m.apis), "labelled": m.labelled, "auto": list(m.harnesses()),
+                     "harnesses": list(hs), "hand": m.id in provider.overrides})
+    return {"models": rows, "counts": counts}
 
 
 def describe(provider: Provider, e: _Entry | None) -> dict[str, Any]:
@@ -386,7 +433,8 @@ def describe(provider: Provider, e: _Entry | None) -> dict[str, Any]:
     return {
         "name": provider.name, "base_url": provider.base_url, "gemini_base_url": provider.gemini_base_url,
         "key_set": bool(key), "key_hint": f"…{key[-4:]}" if len(key) >= 12 else ("…" if key else ""),
-        **listing(e.models if e else []), "fetched_at": (e.fetched_at or None) if e else None, "error": e.error if e else None,
+        "overrides": {mid: list(hs) for mid, hs in provider.overrides.items()},
+        **listing(provider, e.models if e else []), "fetched_at": (e.fetched_at or None) if e else None, "error": e.error if e else None,
         "loading": bool(e and e.task and not e.task.done()),
     }
 
@@ -415,7 +463,8 @@ def summary() -> list[dict[str, Any]]:
 
 def validated(items: Any, current: list[Provider] | None = None) -> list[dict[str, Any]]:
     """The settings form's providers as settings.json keeps them. An entry with no ``api_key`` keeps the key of the
-    provider it was (``key_from``: its name before an edit). Raises ValueError saying what is wrong."""
+    provider it was (``key_from``: its name before an edit); ``models`` keeps where models were sent by hand. Raises
+    ValueError saying what is wrong."""
     if not isinstance(items, list):
         raise ValueError("providers must be a list")
     keys = {p.name: p.api_key for p in (current if current is not None else configured())}
@@ -436,5 +485,16 @@ def validated(items: Any, current: list[Provider] | None = None) -> list[dict[st
         entry["api_key"] = key
         if p.get("gemini_base_url"):
             entry["gemini_base_url"] = normalize_url(p["gemini_base_url"])
+        try:
+            hand = overrides_of(p.get("models"))
+        except ValueError as e:
+            raise ValueError(f"{name}: {e}") from None
+        if hand:
+            entry["models"] = {mid: list(hs) for mid, hs in hand.items()}
         out.append(entry)
     return out
+
+
+def provider_of(entry: dict[str, Any]) -> Provider:
+    """A provider as ``validated`` gives it (one not saved yet, for the form's fetch)."""
+    return Provider(entry["name"], entry["base_url"], entry.get("api_key") or "", entry.get("gemini_base_url"), overrides_of(entry.get("models")))
