@@ -1088,7 +1088,8 @@ class SessionManager:
         providers.resolve(model)  # a model provider that isn't there says so before anything changes
         h = self.handle(sid)
         if h and h.session:  # otherwise applied when the session next starts
-            await h.session.set_model(model)
+            # Default ("") is what a start gives it (_spec): Atrium's model for the harness, else the harness's own
+            await h.session.set_model(model or config.harness_defaults(h.harness_id).get("model") or None)
             h.model = model
         project.set_session_meta(sid, model=model or "")
         meta = project.session_meta(sid)
