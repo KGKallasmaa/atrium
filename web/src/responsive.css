@@ -326,8 +326,8 @@ html, body { overscroll-behavior: none; } /* the app doesn't rubber-band as a wh
   .rm-pop-st { min-height: 34px; }
   .rm-empty-btn, .rm-auto-btn { min-height: 34px; }
 }
-[data-compact] .roadmap-bar { padding: 4px 8px 6px 12px; gap: 3px; }
-[data-compact] .roadmap-bar.is-empty { padding: 3px 8px 4px 10px; }
+[data-compact] .roadmap-bar { padding: 4px calc(8px + var(--edge-right, 0px)) 6px calc(12px + var(--edge-left, 0px)); gap: 3px; }
+[data-compact] .roadmap-bar.is-empty { padding: 3px calc(8px + var(--edge-right, 0px)) 4px calc(10px + var(--edge-left, 0px)); }
 [data-compact] .rm-empty-btn { font-size: calc(var(--fs) - 1px); gap: 6px; padding: 4px 7px; }
 [data-compact] .rm-auto-btn { font-size: calc(var(--fs) - 1.5px); padding: 4px 7px; }
 [data-compact] .rm-goal { font-size: calc(var(--fs) - 0.5px); }

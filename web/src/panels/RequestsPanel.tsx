@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Code, Copy, ListTree, Maximize2, MessageSquareText, Minimize2, Pin,
-  RefreshCw, ScanSearch, Sparkles, Trash2,
+  RefreshCw, Route, ScanSearch, Sparkles, Trash2,
 } from "lucide-react";
 import { api, CaptureBody, CaptureDetail, CaptureRow, CaptureUsage, SessionRow } from "../api";
 import { useApp, useAppState } from "../store";
@@ -15,7 +15,7 @@ import { Answer, fmtBytes, fmtSeconds, fmtTokens, Message, parseAnswer, parseReq
 // The Requests tab: what the selected agent sent to its model API, call by call, and what came back — recorded by
 // Atrium's capture proxy (capture.py). A list grouped by the user message each turn answers, beside the call picked.
 // The title's menu picks one of Atrium's own agents instead: the chat's agent's reviewer, the Git Agent, the Tracker,
-// and the Files editor's inline completion.
+// Session Roadmap inference, and the Files editor's inline completion.
 
 type Tab = "overview" | "request" | "response" | "raw";
 const TAB_KEY = "atrium.requestsTab";
@@ -35,8 +35,9 @@ const KEEP: Record<string, string> = {
 };
 const LIVE = new Set(["pending", "streaming"]);
 const TRACKER = "tracker"; // what the Tracker's calls are recorded under (tracker.py's TRACKER_SESSION), each run a turn
+const ROADMAP = "roadmap"; // what Session Roadmap inference calls are recorded under (roadmap_auto.py's ROADMAP_SESSION)
 const COMPLETION = "completion"; // the inline completion's calls (complete.py's COMPLETION_SESSION), its latest 300
-const OWN: Record<string, string> = { [TRACKER]: "Tracker Agent", [COMPLETION]: "Tab completion" };
+const OWN: Record<string, string> = { [TRACKER]: "Tracker Agent", [ROADMAP]: "Session Roadmap", [COMPLETION]: "Tab completion" };
 
 /** The calls looked at last, finished ones only (they don't change). A few: each holds a whole conversation. */
 class Recent {
@@ -268,6 +269,7 @@ function Targets({ sessionId, sid, sessions, onPick }: { sessionId: string | nul
       {reviewers.map((r) => item(r.id, <ScanSearch size={15} />, displayName(r), `Reviews ${chat ? displayName(chat) : "it"} · ${timeAgo(r.updated_at)}`))}
       {git && item(git.id, <Bot size={15} />, displayName(git), "Answers about the history, drives the Git tab's graph")}
       {item(TRACKER, <Activity size={15} />, "Tracker Agent", "Reads what the agents did and updates the board")}
+      {item(ROADMAP, <Route size={15} />, "Session Roadmap", "Infers plain-language roadmaps from session history")}
       {item(COMPLETION, <Sparkles size={15} />, "Tab completion", "What the Files editor's inline completion asks its model: the latest 300")}
     </div>
   );

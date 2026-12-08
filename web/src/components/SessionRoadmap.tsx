@@ -264,44 +264,30 @@ export function SessionRoadmapBar({
   useEffect(() => {
     const el = barRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
     const update = () => {
       const w = el.clientWidth;
       if (w <= 0) return;
       const next = w < 300 ? 4 : w < 520 ? 5 : 7;
       setCap((cur) => (cur === next ? cur : next));
     };
+    const schedule = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        update();
+      });
+    };
     update();
-    const ro = new ResizeObserver(update);
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [hasContent]);
 
   const closePopover = useCallback(() => setSelected(null), []);
-
-  const triggerManualAuto = () => {
-    if (!session || inferring) return;
-    const sid = session.id;
-    const startedAt = Date.now();
-    setRoadmapInferring(sid, true);
-    api
-      .inferRoadmap(pid, sid, { auto: false })
-      .then((res) => {
-        if (useApp.getState().project?.id !== pid) return;
-        if (res.roadmap) {
-          setSessionRoadmap(sid, res.roadmap);
-        } else if (!res.inferring) {
-          setRoadmapInferring(sid, false);
-          toast("No roadmap could be inferred yet — try adding one manually.", "info");
-        } else {
-          setRoadmapInferring(sid, true, startedAt);
-        }
-      })
-      .catch((e: any) => {
-        if (useApp.getState().project?.id !== pid) return;
-        setRoadmapInferring(sid, false);
-        toast(e?.message || "Failed to generate roadmap", "error");
-      });
-  };
 
   if (!hasContent) {
     if (inferring) {
@@ -332,47 +318,7 @@ export function SessionRoadmapBar({
         </div>
       );
     }
-    return (
-      <div ref={barRef} className="roadmap-bar is-empty" aria-label="Session roadmap">
-        <div className="rm-empty-row">
-          <button
-            type="button"
-            className="rm-empty-btn"
-            disabled={!session}
-            onClick={onEdit}
-            aria-label="Set session roadmap"
-            data-tip="Set session roadmap manually, or tell the agent in chat"
-          >
-            <span className="rm-empty-dots" aria-hidden="true">
-              <span className="rm-empty-dot" />
-              <span className="rm-empty-line" />
-              <span className="rm-empty-dot" />
-              <span className="rm-empty-line" />
-              <span className="rm-empty-dot" />
-            </span>
-            <span className="rm-empty-text ellipsis">
-              Roadmap · Click to set goal &amp; steps, or tell the agent
-            </span>
-            <span className="rm-empty-cta">
-              <Plus size={12} />
-              <span>Set</span>
-            </span>
-          </button>
-          {session && session.role === "worker" && (
-            <button
-              type="button"
-              className="rm-auto-btn"
-              onClick={triggerManualAuto}
-              aria-label="Auto-generate roadmap from history"
-              data-tip="Auto-generate Roadmap from this session's history"
-            >
-              <Sparkles size={12} />
-              <span>Auto</span>
-            </button>
-          )}
-        </div>
-      </div>
-    );
+    return null;
   }
 
   if (!session) return null;
@@ -736,7 +682,7 @@ export function RoadmapModal({
             <Sparkles size={13} />
             {inferring ? "Updating…" : roadmap ? "Auto-rewrite" : "Auto-generate"}
           </button>
-          <span className="grow" />
+          <span className="grow rm-foot-spacer" />
           <button className="btn btn-ghost" disabled={saving} onClick={onClose}>
             Cancel
           </button>

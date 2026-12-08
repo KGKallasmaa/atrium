@@ -74,10 +74,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "interval_seconds": 300,
         "after_turn_seconds": 45,  # debounce: re-track shortly after a turn ends
     },
-    # Automatic plain-language Session Roadmap backfill & turn-end refresh (manual Auto / edit always works)
+    # Automatic plain-language Session Roadmap inference (manual Auto / edit always works)
     "roadmap_auto": {
         "enabled": True,
+        "backfill_on_open": False,  # warm-backfill recent sessions when opening a project
         "chats": False,  # in chats (home page → New chat) too
+        "harness": "",  # "" = tracker.harness (when tracker is on) or defaults.harness
+        "model": "",  # "" = harnesses.<harness>.model
+        "effort": "",  # "" = tracker.effort or "low"
     },
     "git_agent": {"harness": "claude-code", "model": ""},
     # Code Review Agent: one read-only review session per agent. auto: review an agent's new changes

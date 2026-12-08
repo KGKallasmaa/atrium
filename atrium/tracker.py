@@ -320,13 +320,14 @@ class Tracker:
             return result
 
         snap = board.snapshot()
+        all_meta = project.sessions_meta()
         board_lines = []
         for sid, a in snap["agents"].items():
             if (a.get("stats") or {}).get("archived"):
                 continue
             rm = a.get("roadmap")
             rm_note = ""
-            if project.session_meta(sid).get("roadmap_auto_disabled"):
+            if (all_meta.get(sid) or {}).get("roadmap_auto_disabled"):
                 rm_note = " roadmap_by=disabled"
             elif isinstance(rm, dict) and (rm.get("goal") or rm.get("steps")):
                 rm_steps = ", ".join(f"{s.get('label', '')}:{s.get('status', 'todo')}" for s in (rm.get("steps") or []))
@@ -368,6 +369,7 @@ class Tracker:
         result.update(usage)
 
         known = {s["id"]: s for s in sessions}
+        all_meta = project.sessions_meta()
         updated = 0
         for a in data.get("agents") or []:
             sid = a.get("session_id")
@@ -386,7 +388,7 @@ class Tracker:
             )
             rm_goal = (a.get("roadmap_goal") or "").strip()
             rm_steps = a.get("roadmap_steps") or []
-            if (rm_goal or rm_steps) and not project.session_meta(sid).get("roadmap_auto_disabled"):
+            if (rm_goal or rm_steps) and not (all_meta.get(sid) or {}).get("roadmap_auto_disabled"):
                 existing_rm = (board.agent(sid) or {}).get("roadmap")
                 if not existing_rm or existing_rm.get("source") in ("tracker", "auto"):
                     try:

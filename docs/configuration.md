@@ -160,6 +160,7 @@ The defaults:
   "sessions": {"idle_close_minutes": 30},
   "notifications": {"enabled": true, "permission": true, "turn_end": true, "sound": true},
   "tracker": {"enabled": true, "chats": false, "harness": "claude-code", "model": "", "effort": "low", "interval_seconds": 300, "after_turn_seconds": 45},
+  "roadmap_auto": {"enabled": true, "backfill_on_open": false, "chats": false, "harness": "", "model": "", "effort": ""},
   "git_agent": {"harness": "claude-code", "model": ""},
   "review_agent": {"auto": true, "chats": false, "harness": "claude-code", "model": "", "effort": "", "language": "", "delay_seconds": 15, "max_concurrent": 2},
   "todo_agent": {"auto": true, "chats": false, "harness": "", "model": "", "effort": "", "delay_seconds": 30, "max_concurrent": 2, "merge": true, "archive_after_days": 3},
@@ -274,8 +275,8 @@ Changing the model in a running chat applies from the next message. Claude Code 
 Antigravity reconnects, and Codex loads the thread again when the provider changes (between turns). The calls are
 recorded in Requests like any other.
 
-The id works wherever a model is set: `harnesses.<harness>.model`, `tracker.model`, `git_agent.model`,
-`review_agent.model`, `todo_agent.model`, e.g. `"@mp/claude-opus-5-5:cloudsway-awsb-off"`. An agent on a provider that
+The id works wherever a model is set: `harnesses.<harness>.model`, `tracker.model`, `roadmap_auto.model`,
+`git_agent.model`, `review_agent.model`, `todo_agent.model`, e.g. `"@mp/claude-opus-5-5:cloudsway-awsb-off"`. An agent on a provider that
 was removed since says so when it starts; pick another model.
 
 ### Sessions and notifications
@@ -291,7 +292,7 @@ was removed since says so when it starts; pick another model.
 How notifications reach the desktop (osascript, terminal-notifier, notify-send) is in the
 [README](../README.md#where-things-live).
 
-### Tracker, Git Agent, Code Review Agent, TODO agents
+### Tracker, Session Roadmap, Git Agent, Code Review Agent, TODO agents
 
 The **Tracker Agent** (one per project) keeps the board's status lines, headline and timeline current and
 names new agents.
@@ -305,6 +306,19 @@ names new agents.
 | `tracker.effort` | `"low"` | |
 | `tracker.interval_seconds` | `300` | How often it looks for new activity (at least 30). No model call when nothing changed. |
 | `tracker.after_turn_seconds` | `45` | How soon after a turn ends it runs. |
+
+**Session Roadmap (`roadmap_auto`)** infers a plain-language goal and step bar for a worker session that
+hasn't set its own `board.roadmap`, when you open it (and after a turn ends when the Tracker is off).
+Manual editing and *Auto-generate* / *Auto-rewrite* in the roadmap dialog always remain available.
+
+| Key | Default | |
+|---|---|---|
+| `roadmap_auto.enabled` | `true` | `false`: only infers when you ask (*Auto-generate* / *Auto-rewrite*). |
+| `roadmap_auto.backfill_on_open` | `false` | `true`: also warms missing roadmaps for recent unarchived sessions in the background when a project opens. |
+| `roadmap_auto.chats` | `false` | In chats (home page → New chat) too. |
+| `roadmap_auto.harness` | `""` | Which harness makes its model calls. `""` = `tracker.harness` (when `tracker.enabled`) or `defaults.harness`. |
+| `roadmap_auto.model` | `""` | `""` = `tracker.model` (when using `tracker.harness` with Tracker on), else `harnesses.<harness>.model`. |
+| `roadmap_auto.effort` | `""` | `""` = `tracker.effort` or `"low"`. |
 
 The **Git Agent** is the Git panel's chat. These are read when a project's Git Agent is created; after
 that it is one conversation, resumed each time.

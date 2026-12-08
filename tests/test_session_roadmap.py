@@ -727,22 +727,34 @@ class SessionRoadmapTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_backfill_project_warms_missing_workers_only(self):
         import asyncio
-        from atrium.board.roadmap_auto import RoadmapAutoInferrer
+        import time
+        from atrium.board.roadmap_auto import BACKFILL_MAX_AGE_S, RoadmapAutoInferrer
 
         inferrer = RoadmapAutoInferrer(self.manager)
         self.project.set_session_meta("s-ok", name="历史A")
+        self.project.set_session_meta("s-old", name="陈旧会话")
         self.project.set_session_meta("s-dis", name="已清空", roadmap_auto_disabled=True)
+        now = time.time()
         fake_rows = [
-            {"id": "s-ok", "role": "worker", "live": None, "roadmap": None},
-            {"id": "s-live", "role": "worker", "live": "running", "roadmap": None},
-            {"id": "s-dis", "role": "worker", "live": None, "roadmap": None},
-            {"id": "s-git", "role": "git", "live": None, "roadmap": None},
-            {"id": "s-has", "role": "worker", "live": None, "roadmap": {"goal": "已有", "steps": []}},
+            {"id": "s-ok", "role": "worker", "live": None, "roadmap": None, "updated_at": now - 60},
+            {"id": "s-old", "role": "worker", "live": None, "roadmap": None, "updated_at": now - BACKFILL_MAX_AGE_S - 3600},
+            {"id": "s-live", "role": "worker", "live": "running", "roadmap": None, "updated_at": now},
+            {"id": "s-dis", "role": "worker", "live": None, "roadmap": None, "updated_at": now - 60},
+            {"id": "s-git", "role": "git", "live": None, "roadmap": None, "updated_at": now - 60},
+            {"id": "s-has", "role": "worker", "live": None, "roadmap": {"goal": "已有", "steps": []}, "updated_at": now - 60},
         ]
         snap_items = [{"kind": "user", "text": "写个脚本"}, {"kind": "text", "text": "已完成"}]
         fake_h = type("H", (), {"id": "fake", "complete_json": AsyncMock(return_value=({"goal": "写脚本", "steps": [{"label": "实现", "status": "done"}]}, {}))})()
         list_mock = AsyncMock(return_value=fake_rows)
+
+        # Default: backfill_on_open is False so opening a project does not fire background LLM calls
+        inferrer.backfill_project(self.project)
+        self.assertNotIn(self.project.id, inferrer._backfilled_projects)
+        self.assertIsNone(inferrer._backfill_tasks.get(self.project.id))
+
+        # When opted in via roadmap_auto.backfill_on_open=True, warms only recent unarchived missing workers
         with (
+            patch("atrium.board.roadmap_auto.config.get", side_effect=lambda k, d=None: True if k in ("roadmap_auto.enabled", "roadmap_auto.backfill_on_open") else d),
             patch.object(self.manager, "list_sessions", list_mock),
             patch.object(self.manager, "snapshot", AsyncMock(return_value={"live": False, "state": None, "items": snap_items})),
             patch("atrium.board.roadmap_auto._pick_harness_candidates", return_value=[(fake_h, "m", "low")]),
@@ -754,6 +766,7 @@ class SessionRoadmapTests(unittest.IsolatedAsyncioTestCase):
                 await t
         list_mock.assert_awaited_once_with(self.project, include_archived=False, details=False)
         self.assertEqual(self.project.board.agent("s-ok")["roadmap"]["goal"], "写脚本")
+        self.assertIsNone(self.project.board.agent("s-old"))
         self.assertIsNone(self.project.board.agent("s-live"))
         self.assertIsNone(self.project.board.agent("s-dis"))
         self.assertIsNone(self.project.board.agent("s-git"))
@@ -761,13 +774,19 @@ class SessionRoadmapTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auto_infer_respects_config_and_chat_projects(self):
         import asyncio
-        from atrium.board.roadmap_auto import RoadmapAutoInferrer
+        from atrium.board.roadmap_auto import ROADMAP_SESSION, RoadmapAutoInferrer, _pick_harness_candidates
 
         inferrer = RoadmapAutoInferrer(self.manager)
         sid = "sess-gated"
         self.project.set_session_meta(sid, name="门禁测试")
         snap_items = [{"kind": "user", "text": "Fix login bug"}, {"kind": "text", "text": "Done"}]
-        fake_h = type("H", (), {"id": "fake", "complete_json": AsyncMock(return_value=({"goal": "Fix login", "steps": [{"label": "Patch auth", "status": "done"}]}, {}))})()
+        seen_captures = []
+
+        async def cap_complete(**kw):
+            seen_captures.append(kw.get("capture"))
+            return ({"goal": "Fix login", "steps": [{"label": "Patch auth", "status": "done"}]}, {})
+
+        fake_h = type("H", (), {"id": "fake", "complete_json": AsyncMock(side_effect=cap_complete)})()
 
         # 1. roadmap_auto.enabled=False disables auto inference & backfill, while manual auto=False still runs
         with patch("atrium.board.roadmap_auto.config.get", side_effect=lambda k, d=None: False if k == "roadmap_auto.enabled" else d):
@@ -783,6 +802,10 @@ class SessionRoadmapTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(r_manual["inferring"])
                 await asyncio.gather(*list(inferrer._tasks.values()))
         self.assertEqual(self.project.board.agent(sid)["roadmap"]["goal"], "Fix login")
+        # CaptureContext is passed with ROADMAP_SESSION so calls show up in Requests panel
+        self.assertEqual(len(seen_captures), 1)
+        self.assertIsNotNone(seen_captures[0])
+        self.assertEqual(seen_captures[0].session(), ROADMAP_SESSION)
 
         # 2. Chat project with roadmap_auto.chats=False skips automatic inference
         self.project.chat = True
@@ -794,7 +817,58 @@ class SessionRoadmapTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.project.chat = False
 
-        # 3. MCP board.roadmap(clear=True) sets roadmap_auto_disabled=True; setting again clears it
+        # 3. on_turn_end skips duplicate inference when project.tracker is active
+        self.project.tracker = type("FakeTracker", (), {"_on": lambda _self: True})()
+        try:
+            with patch.object(inferrer, "ensure") as mock_ensure:
+                inferrer.on_turn_end(self.project, "sess-with-tracker")
+                mock_ensure.assert_not_called()
+            self.project.tracker = type("OffTracker", (), {"_on": lambda _self: False})()
+            with patch.object(inferrer, "ensure") as mock_ensure:
+                inferrer.on_turn_end(self.project, "sess-no-tracker")
+                mock_ensure.assert_called_once_with(self.project, "sess-no-tracker", auto=True, refresh_auto=True)
+        finally:
+            self.project.tracker = None
+
+        # 4. set_roadmap preserves existing updated_at on auto/user updates and uses last_active/name for new entries
+        old_ts = 1_700_000_000.0
+        self.project.board.set_roadmap(
+            "sess-old-hist",
+            goal="历史目标",
+            steps=[{"label": "步骤1", "status": "done"}],
+            source="auto",
+            name="历史标题",
+            last_active=old_ts,
+        )
+        ag = self.project.board.agent("sess-old-hist")
+        self.assertEqual(ag["name"], "历史标题")
+        self.assertEqual(ag["updated_at"], old_ts)
+        self.assertEqual(ag["stats"]["last_active"], old_ts)
+        self.project.board.set_roadmap("sess-old-hist", goal="用户微调", source="user")
+        self.assertEqual(self.project.board.agent("sess-old-hist")["updated_at"], old_ts)
+
+        # 5. Explicit roadmap_auto.harness does not silently fall back to other harnesses
+        fake_codex = type("H", (), {"id": "codex", "available": lambda _s: (True, "")})()
+        fake_claude = type("H", (), {"id": "claude-code", "available": lambda _s: (True, "")})()
+        cfg_map = {
+            "roadmap_auto.harness": "codex",
+            "roadmap_auto.model": "gpt-5-mini",
+            "roadmap_auto.effort": "medium",
+            "tracker.enabled": True,
+            "tracker.harness": "claude-code",
+            "defaults.harness": "claude-code",
+        }
+        with (
+            patch("atrium.board.roadmap_auto.config.get", side_effect=lambda k, d=None: cfg_map.get(k, d)),
+            patch("atrium.board.roadmap_auto.get_harness", side_effect=lambda hid: fake_codex if hid == "codex" else fake_claude),
+        ):
+            cands = _pick_harness_candidates()
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(cands[0][0].id, "codex")
+            self.assertEqual(cands[0][1], "gpt-5-mini")
+            self.assertEqual(cands[0][2], "medium")
+
+        # 6. MCP board.roadmap(clear=True) sets roadmap_auto_disabled=True; setting again clears it
         tools = {t.name: t for t in board_toolset(self.project, "sess-mcp-clear")}
         await tools["roadmap"].handler({"goal": "Test", "steps": [{"label": "Step 1", "status": "todo"}]})
         self.assertFalse(self.project.session_meta("sess-mcp-clear").get("roadmap_auto_disabled"))

@@ -14,6 +14,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from ..capture import CaptureContext
 from ..config import RUNTIME_DIR, config
 from ..events import hub
 from ..harness import get_harness
@@ -31,7 +32,9 @@ TURN_REFRESH_COOLDOWN_S = 90
 MAX_CONCURRENT = 4
 MAX_QUEUED = 8
 BACKFILL_LIMIT = 24
+BACKFILL_MAX_AGE_S = 7 * 86400
 MAX_DIGEST_CHARS = 10_000
+ROADMAP_SESSION = "roadmap"  # what its model calls are recorded under (capture.py)
 SUPPORTED_HARNESSES = ("antigravity", "claude-code", "codex", "grok")
 
 ROADMAP_INFER_SYSTEM = """
@@ -209,35 +212,54 @@ def extract_session_digest(
 
 def _pick_harness_candidates() -> list[tuple[Any, str | None, str | None]]:
     """Return ordered ``(harness, model, effort)`` candidates for one-shot JSON inference."""
+    explicit_hid = config.get("roadmap_auto.harness") or ""
+    explicit_model = config.get("roadmap_auto.model") or ""
     tracker_enabled = bool(config.get("tracker.enabled"))
     tracker_hid = config.get("tracker.harness")
     default_hid = config.get("defaults.harness")
 
-    ordered_ids: list[str] = []
-    preferred = (tracker_hid, default_hid) if tracker_enabled else (default_hid, tracker_hid)
-    for hid in (*preferred, *SUPPORTED_HARNESSES):
-        if hid and hid in SUPPORTED_HARNESSES and hid not in ordered_ids:
-            ordered_ids.append(hid)
+    if explicit_hid:
+        ordered_ids = [explicit_hid] if explicit_hid in SUPPORTED_HARNESSES else []
+    else:
+        preferred = (tracker_hid, default_hid) if tracker_enabled else (default_hid, tracker_hid)
+        ordered_ids = []
+        for hid in preferred:
+            if hid and hid in SUPPORTED_HARNESSES and hid not in ordered_ids:
+                ordered_ids.append(hid)
 
-    raw_effort = config.get("tracker.effort")
-    effort: str | None = None if raw_effort == "" else (str(raw_effort) if raw_effort else "low")
+    rm_effort = config.get("roadmap_auto.effort")
+    if rm_effort:
+        effort: str | None = str(rm_effort)
+    else:
+        tr_effort = config.get("tracker.effort")
+        effort = None if tr_effort == "" else (str(tr_effort) if tr_effort else "low")
 
-    out: list[tuple[Any, str | None, str | None]] = []
-    for hid in ordered_ids:
-        if config.get(f"harnesses.{hid}.enabled") is False:
-            continue
-        try:
-            h = get_harness(hid)
-        except Exception:
-            continue
-        ok, _ = h.available()
-        if not ok:
-            continue
-        if tracker_enabled and hid == tracker_hid and config.get("tracker.model"):
-            model = config.get("tracker.model")
-        else:
-            model = config.get(f"harnesses.{hid}.model") or (config.get("tracker.model") if hid == tracker_hid else None) or None
-        out.append((h, model, effort))
+    def _collect(ids: list[str]) -> list[tuple[Any, str | None, str | None]]:
+        found: list[tuple[Any, str | None, str | None]] = []
+        for hid in ids:
+            if config.get(f"harnesses.{hid}.enabled") is False:
+                continue
+            try:
+                h = get_harness(hid)
+            except Exception:
+                continue
+            ok, _ = h.available()
+            if not ok:
+                continue
+            if explicit_model:
+                model: str | None = explicit_model
+            elif tracker_enabled and hid == tracker_hid and config.get("tracker.model"):
+                model = config.get("tracker.model")
+            else:
+                model = config.get(f"harnesses.{hid}.model") or (config.get("tracker.model") if hid == tracker_hid else None) or None
+            found.append((h, model, effort))
+        return found
+
+    out = _collect(ordered_ids)
+    # Only fall back to other harnesses when no explicit harness was configured and none of the preferred ones are available
+    if not out and not explicit_hid:
+        rest = [hid for hid in SUPPORTED_HARNESSES if hid not in ordered_ids]
+        out = _collect(rest)[:1]
     return out
 
 
@@ -281,7 +303,7 @@ class RoadmapAutoInferrer:
 
     def backfill_project(self, project: "Project", *, limit: int = BACKFILL_LIMIT) -> None:
         """Warm-backfill missing roadmaps for recent unarchived worker sessions in the background."""
-        if not self._auto_enabled(project):
+        if not self._auto_enabled(project) or not config.get("roadmap_auto.backfill_on_open", False):
             return
         pid = project.id
         if pid in self._backfilled_projects or pid in self._backfill_tasks:
@@ -294,13 +316,16 @@ class RoadmapAutoInferrer:
     async def _backfill_project_run(self, project: "Project", *, limit: int) -> None:
         try:
             rows = await self.sessions.list_sessions(project, include_archived=False, details=False)
+            all_meta = project.sessions_meta()
+            cutoff = time.time() - BACKFILL_MAX_AGE_S
             candidates = [
                 r["id"]
                 for r in rows
                 if r.get("role", "worker") == "worker"
                 and r.get("live") not in ("starting", "running")
                 and not r.get("roadmap")
-                and not project.session_meta(r["id"]).get("roadmap_auto_disabled")
+                and not (all_meta.get(r["id"]) or {}).get("roadmap_auto_disabled")
+                and (not r.get("updated_at") or float(r["updated_at"]) >= cutoff)
             ][:limit]
             for i in range(0, len(candidates), MAX_CONCURRENT):
                 wave_tasks: list[asyncio.Task[Any]] = []
@@ -415,6 +440,9 @@ class RoadmapAutoInferrer:
     def on_turn_end(self, project: "Project", sid: str) -> None:
         """Refresh auto-generated (or missing) roadmaps after a worker turn completes."""
         try:
+            tracker = getattr(project, "tracker", None)
+            if tracker is not None and tracker._on():
+                return  # Tracker.after_turn() already maintains fallback roadmaps for this project
             self.ensure(project, sid, auto=True, refresh_auto=True)
         except Exception:
             log.debug("roadmap auto turn-end trigger failed for %s", sid, exc_info=True)
@@ -442,7 +470,12 @@ class RoadmapAutoInferrer:
             self._force_requested_at.pop(key, None)
             hub.publish(f"project:{project.id}", {"type": "session_roadmap_inferring", "session_id": sid, "inferring": False})
 
-    async def _complete_with_fallback(self, digest: str) -> tuple[dict[str, Any] | None, str]:
+    async def _complete_with_fallback(
+        self,
+        digest: str,
+        *,
+        capture: CaptureContext | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         candidates = _pick_harness_candidates()
         if not candidates:
             h, m, e = _pick_harness_and_model()
@@ -463,6 +496,7 @@ class RoadmapAutoInferrer:
                             model=model,
                             effort=effort,
                             cwd=self.cwd,
+                            capture=capture,
                         )
                     except ValueError:
                         if effort is None:
@@ -475,6 +509,7 @@ class RoadmapAutoInferrer:
                             model=model,
                             effort=None,
                             cwd=self.cwd,
+                            capture=capture,
                         )
                 if isinstance(data, dict):
                     return data, harness.id
@@ -507,14 +542,33 @@ class RoadmapAutoInferrer:
         live_state = snap.get("state") if snap.get("live") else None
         board_agent = project.board.agent(sid)
         meta = project.session_meta(sid)
-        title = meta.get("name") or ""
+        summary = None
+        if not board_agent or not meta.get("name"):
+            try:
+                summary = await self.sessions.find_summary(project, sid)
+            except Exception:
+                summary = None
+        title = meta.get("name") or (summary.title if summary else "") or ""
+        last_active: float | None = summary.updated_at if summary and summary.updated_at else None
+        if last_active is None:
+            for it in reversed(items):
+                ts = it.get("ts") if isinstance(it, dict) else None
+                if isinstance(ts, (int, float)) and ts > 0:
+                    last_active = float(ts)
+                    break
 
         digest = extract_session_digest(items, board_agent=board_agent, live_state=live_state, title=title)
         if not digest:
             self._empty_at[key] = time.time()
             return None
 
-        data, used_hid = await self._complete_with_fallback(digest)
+        turn = {
+            "id": f"roadmap-{int(started_at * 1000)}-{sid[:8]}",
+            "text": f"Roadmap for {title or sid[:12]} ({'auto' if auto else 'manual'})",
+            "ts": started_at,
+        }
+        cap = CaptureContext(project.id, lambda: ROADMAP_SESSION, lambda _s, t=turn: t, oneshot=True)
+        data, used_hid = await self._complete_with_fallback(digest, capture=cap)
         if not isinstance(data, dict):
             self._failed_at[key] = time.time()
             return None
@@ -551,6 +605,8 @@ class RoadmapAutoInferrer:
             goal=goal if effective_force else (goal or None),
             steps=steps,
             source="auto",
+            name=title or None,
+            last_active=last_active,
         )
         self._failed_at.pop(key, None)
         self._empty_at.pop(key, None)

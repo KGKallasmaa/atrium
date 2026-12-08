@@ -1,7 +1,7 @@
 import type { JSX, ReactNode } from "react";
 import { Activity, memo, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, ChevronRight, FileDiff, Files, GitBranch, GitFork, LayoutDashboard, MessageSquare, PanelLeftOpen, PanelRightClose, Plug, SquareTerminal, Unplug } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, ChevronRight, FileDiff, Files, GitBranch, GitFork, LayoutDashboard, MessageSquare, PanelLeftOpen, PanelRightClose, Plug, Route, SquareTerminal, Unplug } from "lucide-react";
 import { api, loginUrl, SessionRow } from "./api";
 import { Panel, useApp, useAppState } from "./store";
 import { clsx, displayName, isMac, tidyNote } from "./util";
@@ -74,6 +74,7 @@ function SessionHeader() {
   };
   const busy = s?.live === "running" || s?.live === "waiting" || s?.live === "starting";
   const isWorker = !s || s.role === "worker";
+  const hasRoadmap = !!(s?.roadmap && (s.roadmap.goal || (s.roadmap.steps && s.roadmap.steps.length > 0)));
   return (
     <>
       <div className="topbar bordered">
@@ -104,6 +105,16 @@ function SessionHeader() {
           )}
         </div>
         <div className="actions">
+          {isWorker && !hasRoadmap && (
+            <button
+              className="icon-btn"
+              onClick={() => setRoadmapOpen(true)}
+              aria-label="Set session roadmap"
+              data-tip="Set session roadmap (or auto-generate from history)"
+            >
+              <Route size={15} />
+            </button>
+          )}
           {canFork && (
             <button
               className="icon-btn"

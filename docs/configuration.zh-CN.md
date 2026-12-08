@@ -146,6 +146,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
   "sessions": {"idle_close_minutes": 30},
   "notifications": {"enabled": true, "permission": true, "turn_end": true, "sound": true},
   "tracker": {"enabled": true, "chats": false, "harness": "claude-code", "model": "", "effort": "low", "interval_seconds": 300, "after_turn_seconds": 45},
+  "roadmap_auto": {"enabled": true, "backfill_on_open": false, "chats": false, "harness": "", "model": "", "effort": ""},
   "git_agent": {"harness": "claude-code", "model": ""},
   "review_agent": {"auto": true, "chats": false, "harness": "claude-code", "model": "", "effort": "", "language": "", "delay_seconds": 15, "max_concurrent": 2},
   "todo_agent": {"auto": true, "chats": false, "harness": "", "model": "", "effort": "", "delay_seconds": 30, "max_concurrent": 2, "merge": true, "archive_after_days": 3},
@@ -255,8 +256,8 @@ settings.json 里：
 在进行中的聊天里换模型，从下一条消息开始生效：Claude Code 和 Grok Build 直接切换，Antigravity 重新连接，Codex
 在来源变了的时候（两轮之间）重新加载线程。这些调用和其他调用一样记录在 Requests 里。
 
-凡是能写模型的地方都可以用这种 id：`harnesses.<harness>.model`、`tracker.model`、`git_agent.model`、
-`review_agent.model`、`todo_agent.model`，例如 `"@mp/claude-opus-5-5:cloudsway-awsb-off"`。如果来源后来被删了，
+凡是能写模型的地方都可以用这种 id：`harnesses.<harness>.model`、`tracker.model`、`roadmap_auto.model`、
+`git_agent.model`、`review_agent.model`、`todo_agent.model`，例如 `"@mp/claude-opus-5-5:cloudsway-awsb-off"`。如果来源后来被删了，
 用它的 agent 启动时会提示，换一个模型即可。
 
 ### 会话与通知
@@ -271,7 +272,7 @@ settings.json 里：
 
 通知怎么送到桌面（osascript、terminal-notifier、notify-send）见 [README](../README.md#where-things-live)。
 
-### Tracker、Git Agent、Code Review Agent 与 TODO agent
+### Tracker、Session Roadmap、Git Agent、Code Review Agent 与 TODO agent
 
 **Tracker Agent**（每个项目一个）负责更新看板（board）上的状态行、标题和时间线，并给新 agent 起名字。
 
@@ -284,6 +285,17 @@ settings.json 里：
 | `tracker.effort` | `"low"` | |
 | `tracker.interval_seconds` | `300` | 多久检查一次新动态（至少 30 秒）。没有变化时不调用模型。 |
 | `tracker.after_turn_seconds` | `45` | 一轮结束后多久运行。 |
+
+**Session Roadmap（`roadmap_auto`）** 在你打开一个还没有自带 `board.roadmap` 的 worker 会话时，自动从历史记录归纳一条白话目标和进度节点（Tracker 关闭时也会在每轮结束后刷新）。手动编辑和弹窗里的 *Auto-generate* / *Auto-rewrite* 始终可用。
+
+| Key | 默认值 | 说明 |
+|---|---|---|
+| `roadmap_auto.enabled` | `true` | `false`：只在你手动触发（*Auto-generate* / *Auto-rewrite*）时推理。 |
+| `roadmap_auto.backfill_on_open` | `false` | `true`：打开项目时也在后台为近期未归档且缺少路线图的会话预热补全。 |
+| `roadmap_auto.chats` | `false` | 在 chat（主页 → New chat）里也自动推理。 |
+| `roadmap_auto.harness` | `""` | 用哪个 harness 调用模型。`""` = `tracker.harness`（`tracker.enabled` 开启时）或 `defaults.harness`。 |
+| `roadmap_auto.model` | `""` | `""` = `tracker.model`（使用 `tracker.harness` 且 Tracker 开启时），否则取 `harnesses.<harness>.model`。 |
+| `roadmap_auto.effort` | `""` | `""` = `tracker.effort` 或 `"low"`。 |
 
 **Git Agent** 是 Git 面板里的聊天。这些设置在项目的 Git Agent 创建时读取；之后它一直是同一个对话，每次打开都接着之前的继续。
 

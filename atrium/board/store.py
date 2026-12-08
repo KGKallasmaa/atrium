@@ -274,6 +274,8 @@ class BoardStore:
         steps: list[dict[str, Any]] | None = None,
         append_steps: list[dict[str, Any]] | None = None,
         source: str = "agent",
+        name: str | None = None,
+        last_active: float | None = None,
         quiet: bool = False,
     ) -> dict[str, Any] | None:
         if not sid:
@@ -282,7 +284,8 @@ class BoardStore:
             return None
         with self._lock:
             existing_agent = self.state["agents"].get(sid)
-            existing_rm = existing_agent.get("roadmap") if isinstance(existing_agent, dict) else None
+            existed = isinstance(existing_agent, dict)
+            existing_rm = existing_agent.get("roadmap") if existed else None
             rm = normalize_roadmap(
                 goal=goal,
                 steps=steps,
@@ -291,10 +294,18 @@ class BoardStore:
                 source=source,
             )
             a = self._ensure(sid)
+            if name and (not existed or a.get("name") in (None, "", "Agent")):
+                a["name"] = name[:60]
             if self.project.session_meta(sid).get("archived"):
                 a.setdefault("stats", {})["archived"] = True
             a["roadmap"] = rm
-            a["updated_at"] = rm["updated_at"]
+            if source == "agent":
+                a["updated_at"] = rm["updated_at"]
+            elif not existed and last_active:
+                a["updated_at"] = last_active
+                a.setdefault("stats", {}).setdefault("last_active", last_active)
+            elif not a.get("updated_at"):
+                a["updated_at"] = last_active or rm["updated_at"]
             if not quiet:
                 self._commit("roadmap", sid)
             snapshot = copy.deepcopy(rm)
@@ -309,7 +320,6 @@ class BoardStore:
             if not a or not a.get("roadmap"):
                 return False
             a.pop("roadmap", None)
-            a["updated_at"] = time.time()
             self._commit("roadmap", sid)
             hub.publish(f"project:{self.project.id}", {"type": "session_roadmap", "session_id": sid, "roadmap": None})
             return True
