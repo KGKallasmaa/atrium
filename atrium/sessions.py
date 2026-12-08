@@ -454,6 +454,7 @@ class SessionManager:
                 "status": b.get("status"),
                 "progress": b.get("progress"),
                 "doing": b.get("doing"),
+                "roadmap": b.get("roadmap"),
                 "first_prompt": (first_prompt or "")[:300],
                 "archived": bool(m.get("archived")),
                 "created_by": m.get("created_by", "external"),

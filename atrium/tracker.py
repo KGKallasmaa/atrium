@@ -324,9 +324,16 @@ class Tracker:
         for sid, a in snap["agents"].items():
             if (a.get("stats") or {}).get("archived"):
                 continue
+            rm = a.get("roadmap")
+            rm_note = ""
+            if project.session_meta(sid).get("roadmap_auto_disabled"):
+                rm_note = " roadmap_by=disabled"
+            elif isinstance(rm, dict) and (rm.get("goal") or rm.get("steps")):
+                rm_steps = ", ".join(f"{s.get('label', '')}:{s.get('status', 'todo')}" for s in (rm.get("steps") or []))
+                rm_note = f' roadmap_by={rm.get("source") or "agent"} roadmap="{rm.get("goal", "")}" [{rm_steps}]'
             board_lines.append(
                 f'- [{sid}] "{a.get("name")}" status={a.get("status")} progress={a.get("progress")}% '
-                f'doing="{a.get("doing", "")}" summary="{(a.get("summary") or "")[:300]}" (updated {_ago(a.get("updated_at"))}, by {a.get("source") or "?"})'
+                f'doing="{a.get("doing", "")}" summary="{(a.get("summary") or "")[:300]}"{rm_note} (updated {_ago(a.get("updated_at"))}, by {a.get("source") or "?"})'
             )
         names = {s["id"]: (s["name"] or s["title"] or "?") for s in sessions}
         head = (
@@ -377,6 +384,21 @@ class Tracker:
                 sid, name=name, status=a.get("status"), progress=a.get("progress"), doing=a.get("doing"),
                 summary=a.get("summary"), source="tracker", quiet=True,
             )
+            rm_goal = (a.get("roadmap_goal") or "").strip()
+            rm_steps = a.get("roadmap_steps") or []
+            if (rm_goal or rm_steps) and not project.session_meta(sid).get("roadmap_auto_disabled"):
+                existing_rm = (board.agent(sid) or {}).get("roadmap")
+                if not existing_rm or existing_rm.get("source") in ("tracker", "auto"):
+                    try:
+                        board.set_roadmap(
+                            sid,
+                            goal=rm_goal if rm_goal else None,
+                            steps=rm_steps if rm_steps else None,
+                            source="tracker",
+                            quiet=True,
+                        )
+                    except ValueError:
+                        pass
             updated += 1
         board.set_overview(data.get("headline"), data.get("overview_html"), quiet=True)
         for t in data.get("timeline") or []:

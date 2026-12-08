@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { api, ForkAt, Meta, onLoggedOut, onProjectGone, Project, ProjectInfo, SessionRow } from "./api";
+import { api, ForkAt, Meta, onLoggedOut, onProjectGone, Project, ProjectInfo, SessionRoadmap, SessionRow } from "./api";
 import { socket } from "./ws";
 import { EMPTY_DRAFT, hasContent, useDrafts } from "./drafts";
 import { throttle } from "./util";
@@ -76,6 +76,7 @@ interface AppState {
   fsPaths: string[];
   toasts: Toast[];
   loggedOut: boolean; // a request found the login gone: the page offers to log in again
+  roadmapInferring: Record<string, boolean>;
 
   init: () => Promise<void>;
   refreshMeta: () => Promise<void>;
@@ -86,6 +87,8 @@ interface AppState {
   goHome: (search?: boolean) => Promise<void>;
   refreshProject: () => Promise<void>;
   refreshSessions: () => Promise<void>;
+  setSessionRoadmap: (sid: string, roadmap: SessionRoadmap | null) => void;
+  setRoadmapInferring: (sid: string, inferring: boolean, ifNotEndedSince?: number) => void;
   selectSession: (sid: string | null) => void;
   selectSubagent: (sid: string, aid: string) => void;
   selectCompaction: (sid: string, cid: string) => void;
@@ -115,6 +118,23 @@ let gone: string | null = null; // the project found gone, being left (several r
 let toastId = 0;
 let sessionsAsked = 0; // session-list requests sent
 let sessionsShown = 0; // the one whose answer is in the store
+const inferTimers = new Map<string, number>();
+const inferEndedAt = new Map<string, number>();
+const INFER_SAFETY_MS = 60_000;
+
+function clearInferTimer(sid: string) {
+  const t = inferTimers.get(sid);
+  if (t !== undefined) {
+    window.clearTimeout(t);
+    inferTimers.delete(sid);
+  }
+}
+
+function clearAllInferTimers() {
+  for (const t of inferTimers.values()) window.clearTimeout(t);
+  inferTimers.clear();
+  inferEndedAt.clear();
+}
 
 /** These fields of the store, rendering again only when one of them changes (a bare useApp() renders on every change:
  *  a session list refreshed, a file written, a toast). */
@@ -189,6 +209,7 @@ export const useApp = create<AppState>((set, get) => {
     fsPaths: [],
     toasts: [],
     loggedOut: false,
+    roadmapInferring: {},
 
     init: async () => {
       applyTheme(get().theme);
@@ -221,9 +242,10 @@ export const useApp = create<AppState>((set, get) => {
         syncUrl(null, null); // a project that isn't in the list (any more)
       }
       socket.onReconnect(() => {
+        clearAllInferTimers();
         void get().refreshSessions();
         get().refreshProject().catch(() => undefined); // its worktrees: one added or removed while the socket was down went unheard
-        set((s) => ({ boardVersion: s.boardVersion + 1, gitVersion: s.gitVersion + 1, trackerVersion: s.trackerVersion + 1, terminalVersion: s.terminalVersion + 1 }));
+        set((s) => ({ roadmapInferring: {}, boardVersion: s.boardVersion + 1, gitVersion: s.gitVersion + 1, trackerVersion: s.trackerVersion + 1, terminalVersion: s.terminalVersion + 1 }));
       });
       // the composer's toggle changed on another page (its PATCH tells every page): this one's shows it too
       socket.subscribe("ui", (msg) => {
@@ -256,14 +278,15 @@ export const useApp = create<AppState>((set, get) => {
       }
       unsubProject?.();
       unsubProject = null;
+      clearAllInferTimers();
       set({ railOpen: false });
       if (!pid) {
-        set({ project: null, sessions: [], sessionId: null, subagentId: null, compactionId: null, homeFocus: 0 });
+        set({ project: null, sessions: [], sessionId: null, subagentId: null, compactionId: null, homeFocus: 0, roadmapInferring: {} });
         syncUrl(null, null);
         return true;
       }
       const project = await api.project(pid, opened);
-      set({ project, sessions: [], sessionId: null, subagentId: null, compactionId: null, changesSession: null, fileRequest: null, boardRequest: null, forkRequest: null });
+      set({ project, sessions: [], sessionId: null, subagentId: null, compactionId: null, changesSession: null, fileRequest: null, boardRequest: null, forkRequest: null, roadmapInferring: {} });
       syncUrl(pid, null);
       const open = socket.subscribe(`open:${pid}`, () => undefined); // no events: tells the server this page has it open
       const events = socket.subscribe(`project:${pid}`, (msg) => {
@@ -274,6 +297,12 @@ export const useApp = create<AppState>((set, get) => {
             break;
           case "board":
             set((s) => ({ boardVersion: s.boardVersion + 1 }));
+            break;
+          case "session_roadmap":
+            if (typeof msg.session_id === "string") get().setSessionRoadmap(msg.session_id, msg.roadmap ?? null);
+            break;
+          case "session_roadmap_inferring":
+            if (typeof msg.session_id === "string") get().setRoadmapInferring(msg.session_id, !!msg.inferring);
             break;
           case "tracker":
             set((s) => ({ trackerVersion: s.trackerVersion + 1 }));
@@ -345,6 +374,48 @@ export const useApp = create<AppState>((set, get) => {
       } catch {
         /* transient */
       }
+    },
+
+    setSessionRoadmap: (sid, roadmap) => {
+      clearInferTimer(sid);
+      inferEndedAt.set(sid, Date.now());
+      set((s) => {
+        const sessions = s.sessions.map((row) => (row.id === sid ? { ...row, roadmap } : row));
+        if (!s.roadmapInferring[sid]) return { sessions };
+        const next = { ...s.roadmapInferring };
+        delete next[sid];
+        return { sessions, roadmapInferring: next };
+      });
+    },
+    setRoadmapInferring: (sid, inferring, ifNotEndedSince) => {
+      if (inferring) {
+        if (ifNotEndedSince !== undefined && (inferEndedAt.get(sid) ?? 0) >= ifNotEndedSince) return;
+        clearInferTimer(sid);
+        inferTimers.set(
+          sid,
+          window.setTimeout(() => {
+            inferTimers.delete(sid);
+            inferEndedAt.set(sid, Date.now());
+            set((s) => {
+              if (!s.roadmapInferring[sid]) return s;
+              const next = { ...s.roadmapInferring };
+              delete next[sid];
+              return { roadmapInferring: next };
+            });
+          }, INFER_SAFETY_MS),
+        );
+      } else {
+        clearInferTimer(sid);
+        inferEndedAt.set(sid, Date.now());
+      }
+      set((s) => {
+        const cur = !!s.roadmapInferring[sid];
+        if (cur === inferring) return s;
+        const next = { ...s.roadmapInferring };
+        if (inferring) next[sid] = true;
+        else delete next[sid];
+        return { roadmapInferring: next };
+      });
     },
 
     selectSession: (sid) => {

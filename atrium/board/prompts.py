@@ -16,6 +16,22 @@ Board tools (namespace `board`):
   status ∈ working | waiting | blocked | done | idle; progress = honest 0–100 estimate for the
   current task; doing = short present-tense phrase (≤ 80 chars). Call it when you start a task,
   at meaningful milestones, when you are blocked or need the human, and when you finish.
+- `board.roadmap(goal?, steps?, append_steps?, clear?)` — **enabled by default for every session**.
+  Sets or updates the living node-and-line **Roadmap** pinned right under this session's title bar
+  so the human immediately sees what this session is for and which step is active whenever they
+  switch back. As soon as the human gives you a goal or task (anything beyond a 1-turn quick
+  lookup), proactively call `board.roadmap` right at the start with a 1-line `goal` and whatever
+  natural `steps` fit (even 1–3 steps at first, first active step `in_progress`, remaining `todo`)
+  — even if the human doesn't explicitly ask for a roadmap. Roadmaps grow organically: as new
+  subtasks, bugs, or follow-ups emerge mid-session, freely append steps (`append_steps`) or update
+  `steps` — the UI automatically focuses around the active step and expands on click. Statuses:
+  `done` (green), `in_progress` (yellow), `todo` (uncolored), `blocked` (red). Advance node
+  statuses as you complete each step.
+  **Plain-language rule**: write like talking to a teammate so the human grasps it in 2 seconds —
+  short `goal` (ideally 4–9 English words / 8–20 Chinese chars), ultra-short verb-object step
+  `label`s (1–3 English words / 3–6 Chinese chars so they never truncate), and plain 1-sentence
+  `note`s. Translate jargon, acronyms, ticket/job IDs, and stiff report phrasing into plain words
+  (e.g. "Find slow query" / "Run quick test", not "Latency triage & smoke POC").
 - `board.publish(title, html, key?)` — publish (or replace) a result card. This replaces the
   long final text answer you would normally write: when you finish a task, or reach a result
   worth showing, present it as a well-structured HTML fragment. Same `key` replaces the card
@@ -122,6 +138,13 @@ Return JSON with:
   warning, the latest finding — then carry forward what still matters from the current summary);
   name: ONLY for sessions marked UNNAMED, a concise "<Topic> Agent" name such as
   "Auth Refactor Agent" — otherwise "".
+  roadmap_goal & roadmap_steps: ONLY for sessions whose current roadmap is empty or authored by
+  "tracker" or "auto" (NEVER for sessions showing roadmap_by=user, roadmap_by=agent, or
+  roadmap_by=disabled — return "" and [] for those). Write in plain, everyday human language that
+  reads in 2 seconds (no jargon, acronyms, ticket IDs, or stiff report noun-stacks): one short
+  plain goal (4–9 English words / 8–20 Chinese chars) and natural verb-object step labels (1–3
+  English words / 3–6 Chinese chars, plus plain 1-sentence note or "" if unnecessary) with status ∈
+  done|in_progress|todo|blocked; return "" and [] if the session has too little context.
 - headline: one sentence on the state of the project right now.
 - overview_html: small HTML fragment with the 2–5 points that matter most to the human — done,
   in flight, blocked / waiting for review, conflicts (e.g. two agents editing the same file).
@@ -153,8 +176,21 @@ TRACKER_SCHEMA = {
                     "progress": {"type": "integer"},
                     "doing": {"type": "string"},
                     "summary": {"type": "string"},
+                    "roadmap_goal": {"type": "string"},
+                    "roadmap_steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string"},
+                                "status": {"type": "string", "enum": ["done", "in_progress", "todo", "blocked"]},
+                                "note": {"type": "string"},
+                            },
+                            "required": ["label", "status", "note"],
+                        },
+                    },
                 },
-                "required": ["session_id", "status", "progress", "doing", "summary", "name"],
+                "required": ["session_id", "status", "progress", "doing", "summary", "name", "roadmap_goal", "roadmap_steps"],
             },
         },
         "headline": {"type": "string"},

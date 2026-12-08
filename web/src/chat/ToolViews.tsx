@@ -422,6 +422,20 @@ export function BoardToolRow({ tool, result, when }: { tool: ToolItem; result?: 
   const short = boardToolName(tool.name);
   let text = "";
   if (short === "status") text = `Status → ${inp.status} · ${inp.progress ?? 0}% · ${inp.doing ?? ""}`;
+  else if (short === "roadmap") {
+    if (inp.clear) text = "Cleared session roadmap";
+    else {
+      const steps = Array.isArray(inp.steps) ? inp.steps : [];
+      const appended = Array.isArray(inp.append_steps) ? inp.append_steps : [];
+      const done = steps.filter((s: any) => s?.status === "done").length;
+      const count = steps.length
+        ? ` (${done}/${steps.length}${appended.length ? ` +${appended.length}` : ""})`
+        : appended.length
+          ? ` (+${appended.length} step${appended.length === 1 ? "" : "s"})`
+          : "";
+      text = `Roadmap${count}${inp.goal ? ` · ${inp.goal}` : ""}`;
+    }
+  }
   else if (short === "publish") text = `Published card “${inp.title}”`;
   else if (short === "note") text = `Timeline: ${inp.text}`;
   else if (short === "todo_add") text = `${inp.requested ? "TODO" : "Suggested a TODO"}: ${inp.text}`;

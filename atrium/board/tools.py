@@ -71,6 +71,40 @@ def board_toolset(project: "Project", session_id: str | Callable[[], str | None]
         board.log(sid(), f"✓ {t['text']}" + (f" — {args['note']}" if args.get("note") else ""), kind="todo", source="self")
         return f"TODO {t['id']} checked off."
 
+    def _fmt_roadmap(rm: dict[str, Any]) -> str:
+        icons = {"done": "✓", "in_progress": "●", "todo": "○", "blocked": "×"}
+        nodes = " → ".join(f"{icons.get(s.get('status'), '○')} {s.get('label', '')}" for s in (rm.get("steps") or []))
+        goal = rm.get("goal") or ""
+        if goal and nodes:
+            return f"{goal} [{nodes}]"
+        return nodes or goal
+
+    async def roadmap(args: dict[str, Any]) -> str:
+        cur_sid = sid()
+        if args.get("clear"):
+            cleared = board.clear_roadmap(cur_sid)
+            if cur_sid not in project.deleted:
+                project.set_session_meta(cur_sid, roadmap_auto_disabled=True)
+            return "Roadmap cleared." if cleared else "No roadmap was set."
+        try:
+            rm = board.set_roadmap(
+                cur_sid,
+                goal=args.get("goal") if "goal" in args else None,
+                steps=args.get("steps") if "steps" in args else None,
+                append_steps=args.get("append_steps") if "append_steps" in args else None,
+                source="agent",
+            )
+        except ValueError as e:
+            return str(e)
+        if rm is None:
+            return "Session was deleted; roadmap not updated."
+        if project.session_meta(cur_sid).get("roadmap_auto_disabled"):
+            project.set_session_meta(cur_sid, roadmap_auto_disabled=False)
+        steps = rm.get("steps") or []
+        done = sum(1 for s in steps if s.get("status") == "done")
+        suffix = f" ({done}/{len(steps)} done)" if steps else ""
+        return f"Roadmap updated{suffix}: {_fmt_roadmap(rm)}"
+
     async def read(_args: dict[str, Any]) -> str:
         snap = board.snapshot()
         lines = []
@@ -84,9 +118,11 @@ def board_toolset(project: "Project", session_id: str | Callable[[], str | None]
             age = int((now - (a.get("updated_at") or now)) / 60)
             branch = (a.get("stats") or {}).get("branch")
             gone = ", worktree removed" if (a.get("stats") or {}).get("workspace_gone") else ""
+            rm = a.get("roadmap")
             lines.append(
                 f"- {a.get('name')}{me}: {a.get('status')} {a.get('progress', 0)}% — {a.get('doing') or '—'}"
                 f"{f' [branch {branch}{gone}]' if branch else ''} (updated {age}m ago)"
+                + (f"\n  roadmap: {_fmt_roadmap(rm)}" if rm else "")
                 + (f"\n  summary: {a['summary']}" if a.get("summary") else "")
                 + (f"\n  cards: {', '.join(c.get('title', k) for k, c in (a.get('cards') or {}).items())}" if a.get("cards") else "")
             )
@@ -103,6 +139,17 @@ def board_toolset(project: "Project", session_id: str | Callable[[], str | None]
             lines += [f"  · {t.get('agent') or 'tracker'}: {t.get('text')}" for t in recent]
         return "\n".join(lines) or "The board is empty."
 
+    step_item_schema = {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "Optional stable step id (e.g. s1, s2)"},
+            "label": {"type": "string", "description": "Plain-language verb-object step label (1-3 English words / 3-6 Chinese chars ideal, max 48 chars; no jargon or acronyms)"},
+            "status": {"type": "string", "enum": ["done", "in_progress", "todo", "blocked"]},
+            "note": {"type": "string", "description": "Optional one-sentence plain-language detail shown on tap/hover (<= 160 chars; no raw paths/IDs)"},
+        },
+        "required": ["label", "status"],
+    }
+
     return [
         ToolSpec(
             name="status",
@@ -117,6 +164,35 @@ def board_toolset(project: "Project", session_id: str | Callable[[], str | None]
                 "required": ["status", "progress", "doing"],
             },
             handler=status,
+        ),
+        ToolSpec(
+            name="roadmap",
+            description=(
+                "Set or update the living node-and-line Roadmap pinned under this session's title bar. "
+                "Write in plain, everyday human language (no jargon, codenames, ticket IDs, or report-speak) "
+                "so the human understands in 2 seconds. Start with whatever natural step count fits (even 1-3 steps), "
+                "and freely grow or append steps with append_steps as subtasks emerge. "
+                "Update statuses as you work (done = green, in_progress = yellow, todo = uncolored, blocked = red). "
+                "Omit goal to keep the current goal, or pass clear=true to remove the roadmap."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "One short plain-language goal (4-9 English words / 8-20 Chinese chars ideal; max 120 chars)"},
+                    "steps": {
+                        "type": "array",
+                        "description": "Full ordered list of roadmap steps (any natural count, grows freely up to 40)",
+                        "items": step_item_schema,
+                    },
+                    "append_steps": {
+                        "type": "array",
+                        "description": "Append new steps to the end of the existing roadmap without resending earlier steps",
+                        "items": step_item_schema,
+                    },
+                    "clear": {"type": "boolean", "description": "Set true to clear this session's roadmap"},
+                },
+            },
+            handler=roadmap,
         ),
         ToolSpec(
             name="publish",

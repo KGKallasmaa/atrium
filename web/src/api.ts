@@ -282,6 +282,22 @@ export interface CompactionRow {
   first_prompt: string; // the first message sent in the part it closed
 }
 
+export type RoadmapStepStatus = "done" | "in_progress" | "todo" | "blocked";
+
+export interface RoadmapStep {
+  id: string;
+  label: string;
+  status: RoadmapStepStatus;
+  note?: string;
+}
+
+export interface SessionRoadmap {
+  goal: string;
+  steps: RoadmapStep[];
+  updated_at?: number;
+  source?: "agent" | "user" | "tracker" | "auto";
+}
+
 export interface SessionRow {
   id: string;
   harness: string;
@@ -300,6 +316,7 @@ export interface SessionRow {
   status: AgentStatus | null;
   progress: number | null;
   doing: string | null;
+  roadmap?: SessionRoadmap | null;
   first_prompt: string;
   archived: boolean;
   created_by: "atrium" | "external";
@@ -842,6 +859,24 @@ export const api = {
     req<{ compaction: CompactionRow & { index: number }; items: Item[] }>("GET", `/api/p/${pid}/sessions/${sid}/compactions/${encodeURIComponent(cid)}`),
   patchSession: (pid: string, sid: string, body: { name?: string; archived?: boolean }) =>
     req<{ ok: boolean; worktree?: WorktreeTidy | null }>("PATCH", `/api/p/${pid}/sessions/${sid}`, body),
+  setRoadmap: (
+    pid: string,
+    sid: string,
+    body: {
+      goal?: string;
+      steps?: { id?: string; label: string; status: RoadmapStepStatus; note?: string }[];
+      append_steps?: { id?: string; label: string; status: RoadmapStepStatus; note?: string }[];
+      clear?: boolean;
+    },
+  ) => req<{ ok: boolean; roadmap: SessionRoadmap | null }>("PUT", `/api/p/${pid}/sessions/${sid}/roadmap`, body),
+  clearRoadmap: (pid: string, sid: string) =>
+    req<{ ok: boolean; roadmap: null }>("DELETE", `/api/p/${pid}/sessions/${sid}/roadmap`),
+  inferRoadmap: (pid: string, sid: string, body?: { auto?: boolean; force?: boolean }) =>
+    req<{ ok: boolean; inferring: boolean; roadmap?: SessionRoadmap | null; skipped?: string }>(
+      "POST",
+      `/api/p/${pid}/sessions/${sid}/roadmap/infer`,
+      body ?? { auto: true },
+    ),
   moveSession: (pid: string, sid: string, workspace: MoveWorkspace) =>
     req<{ cwd: string; branch: string | null; worktree: { path: string; branch: string } | null }>("POST", `/api/p/${pid}/sessions/${sid}/workspace`, workspace),
   deleteSession: (pid: string, sid: string) => req<{ ok: boolean; backup: string | null }>("DELETE", `/api/p/${pid}/sessions/${sid}`),

@@ -316,3 +316,23 @@ html, body { overscroll-behavior: none; } /* the app doesn't rubber-band as a wh
 }
 [data-compact] :is(.req-row .r1, .req-text, .req-sec-toggle) { font-size: var(--fs); }
 [data-compact] :is(.req-row :is(.r2, .r3), .req-head .r2, .req-kv, .jt, .req-text.mono, .req-event-head, .req-tool-head) { font-size: calc(var(--fs) - 1px); }
+
+/* ---------------------------------------------------------------- session roadmap */
+@media (pointer: coarse) {
+  .rm-head { min-height: 30px; }
+  .rm-count.is-toggle { min-height: 30px; min-width: 44px; padding: 0 8px; }
+  .rm-fold-btn { min-height: 36px; min-width: 44px; }
+  .rm-step { min-height: 36px; min-width: 30px; }
+  .rm-pop-st { min-height: 34px; }
+  .rm-empty-btn, .rm-auto-btn { min-height: 34px; }
+}
+[data-compact] .roadmap-bar { padding: 4px 8px 6px 12px; gap: 3px; }
+[data-compact] .roadmap-bar.is-empty { padding: 3px 8px 4px 10px; }
+[data-compact] .rm-empty-btn { font-size: calc(var(--fs) - 1px); gap: 6px; padding: 4px 7px; }
+[data-compact] .rm-auto-btn { font-size: calc(var(--fs) - 1.5px); padding: 4px 7px; }
+[data-compact] .rm-goal { font-size: calc(var(--fs) - 0.5px); }
+[data-compact] .rm-count { font-size: calc(var(--fs) - 1.5px); }
+[data-compact] .rm-label { font-size: calc(var(--fs) - 2px); }
+[data-compact] .rm-node { width: 10px; height: 10px; }
+[data-compact] .rm-mini { font-size: calc(var(--fs) - 1.5px); }
+[data-compact] .rm-track.is-expanded { grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); max-height: 156px; }
