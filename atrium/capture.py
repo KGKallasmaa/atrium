@@ -6,9 +6,10 @@ Atrium points the agent's base URL (Claude Code's ``ANTHROPIC_BASE_URL``, the ``
 model provider, the Gemini endpoint of Antigravity, the ``base_url`` of Grok Build's custom models) at
 ``http://127.0.0.1:<port>/<token>``. The proxy sends each request on, unchanged, to where the harness would
 have sent it, and the answer back as it arrives: a stream stays a stream. On the way, both are recorded in ``$ATRIUM_HOME/captures/captures.db`` (SQLite,
-bodies zlib-compressed) with credentials blanked; past ``capture.max_mb`` the oldest go first. One thing
-is changed on the way out: an ``Accept-Encoding`` offering what can't be read back here (br, zstd) is
-narrowed to gzip and deflate.
+bodies zlib-compressed) with credentials blanked; past ``capture.max_mb`` the oldest go first. Two things
+may change on the way out: an ``Accept-Encoding`` offering what can't be read back here (br, zstd) is
+narrowed to gzip and deflate, and an uncompressed POST body over ``GZIP_MIN_BYTES`` is gzip-compressed
+when ``capture.gzip_requests`` is on (falling back to plain per upstream if the upstream rejects it).
 
 A token stands for one agent and one upstream (``Route``), so what comes in on it is that agent's: its
 subagents' calls too, and those of model CLIs its tools start (they inherit its environment). Such a process may
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -62,6 +64,9 @@ HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "pr
 SECRET_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "api-key", "cookie", "set-cookie"}
 SECRET_PARAMS = {"key", "api_key", "apikey", "access_token", "token"}
 READABLE = {"gzip", "x-gzip", "deflate", "identity"}  # content codings decoded here
+GZIP_MIN_BYTES = 4096  # uncompressed POST bodies above this are gzipped on the way out (capture.gzip_requests)
+GZIP_LEVEL = 1  # fast (~10x shrink on JSON transcripts without stalling long-context turns)
+GZIP_RETRY_STATUSES = (400, 415, 422)  # upstream codes that may mean it doesn't decode Content-Encoding: gzip
 MAX_MARKS = 4000  # when the response's bytes came, to place each event of a stream in time
 ROW_KEYS = ("harness", "session", "method", "path", "host", "started", "ttfb", "duration", "status", "req_bytes", "resp_bytes",
             "turn", "error", "summary", "narrowed")
@@ -852,11 +857,16 @@ class Capture:
         self._task: asyncio.Task | None = None
         self._pruned = 0.0
         self._released: dict[str, float] = {}  # project → when release_gone last looked
+        self._gzip_support: dict[str, bool] = {}  # upstream → True (proved gzip ok) / False (rejected gzip: send plain)
         self.turn_of: Callable[[str], dict[str, Any] | None] = lambda _sid: None  # a session's turn (SessionManager's), for restored routes
 
     @property
     def enabled(self) -> bool:
         return bool(config.get("capture.enabled", True))
+
+    @property
+    def gzip_requests(self) -> bool:
+        return bool(config.get("capture.gzip_requests", True))
 
     @property
     def running(self) -> bool:
@@ -1025,9 +1035,33 @@ class Capture:
         record = self.enabled
         if record:
             self._begin(rec)
+        wire_headers, wire_body, compressed = out, body, False
+        has_encoding = any(k.lower() == "content-encoding" and v.strip().lower() not in ("", "identity") for k, v in out)
+        has_body_digest = any(k.lower() in ("content-md5", "x-amz-content-sha256") for k, _ in out)
+        gzip_known = self._gzip_support.get(route.upstream)
+        if (self.gzip_requests and scope["method"].upper() == "POST" and len(body) > GZIP_MIN_BYTES
+                and gzip_known is not False and not has_encoding and not has_body_digest):
+            gz = await asyncio.to_thread(gzip.compress, body, GZIP_LEVEL)
+            if len(gz) < len(body):
+                plain_headers = [(k, v) for k, v in out if k.lower() != "content-encoding"]
+                wire_headers, wire_body, compressed = [*plain_headers, ("Content-Encoding", "gzip")], gz, True
         client = self._client(route.proxy, route.tls)
         try:
-            resp = await client.send(client.build_request(scope["method"], url, headers=out, content=body), stream=True)
+            resp = await client.send(client.build_request(scope["method"], url, headers=wire_headers, content=wire_body), stream=True)
+            if compressed and gzip_known is None:
+                if resp.status_code < 400:
+                    if len(self._gzip_support) < 256:
+                        self._gzip_support[route.upstream] = True
+                elif resp.status_code in GZIP_RETRY_STATUSES:
+                    orig_status = resp.status_code
+                    with contextlib.suppress(Exception):
+                        await resp.aclose()
+                    resp = await client.send(client.build_request(scope["method"], url, headers=out, content=body), stream=True)
+                    if resp.status_code not in GZIP_RETRY_STATUSES or (orig_status == 415 and resp.status_code != 415):
+                        if len(self._gzip_support) < 256:
+                            self._gzip_support[route.upstream] = False
+                        log.info("capture: %s rejected gzipped request (%d -> %d); sending plain from now on",
+                                 rec.meta["host"], orig_status, resp.status_code)
         except Exception as e:  # unreachable, refused, timed out: what the harness would have met, as a 502
             text = f"Atrium's capture proxy couldn't reach {rec.meta['host']}: {type(e).__name__}: {e}"
             with contextlib.suppress(Exception):

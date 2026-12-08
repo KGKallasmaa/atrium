@@ -169,7 +169,7 @@ The defaults:
   "completion": {"model": "", "base_url": "", "api_key": "", "effort": "none", "max_per_minute": 40, "next_edit": true},
   "lsp": {"enabled": true, "commands": {}, "python": {"typeCheckingMode": "standard"}},
   "terminal": {"enabled": true, "shell": ""},
-  "capture": {"enabled": true, "max_mb": 1024},
+  "capture": {"enabled": true, "max_mb": 1024, "gzip_requests": true},
   "ui": {"theme": "system", "auto_save": true, "completion": true}
 }
 ```
@@ -509,6 +509,7 @@ in the chat goes back to following it.
 |---|---|---|
 | `capture.enabled` | `true` | Send agents' model calls through Atrium's capture proxy, and record them. Reaches agents whose process starts afterwards: new ones, and ones woken up after `sessions.idle_close_minutes` or an Atrium restart. Off, nothing more is recorded, and new agents call their API directly. |
 | `capture.max_mb` | `1024` | How much the recorded calls may take, compressed, in `~/.atrium/captures/captures.db`; past it, the oldest go first, down to 90%. Compactions, and the agent's last call before each, are kept apart: they don't count against it and aren't deleted ([below](#request-capture)). `0` = no limit. |
+| `capture.gzip_requests` | `true` | Gzip-compress uncompressed `POST` bodies larger than 4 KiB on the way out (`Content-Encoding: gzip`), cutting upload size roughly 10x on long-context turns (such as Antigravity's `localharness`, which sends plain JSON). If an upstream answers `400`, `415` or `422`, the proxy retries once plain and remembers not to compress for that upstream. |
 
 Atrium runs the proxy on a loopback port of its own (`127.0.0.1` only, whatever address Atrium serves on) and
 points each agent's base URL at it. The proxy sends every request on, unchanged, to where the harness would
@@ -524,8 +525,10 @@ have sent it (through the same `HTTPS_PROXY`), and the answer back as it arrives
   `ANTHROPIC_CUSTOM_HEADERS`, a Codex provider's `http_headers` / `env_http_headers` or a Grok model's
   `extra_headers` / `env_http_headers` add, and a `key=` in the URL. The bodies are kept whole. They hold the
   conversation, including the files the agent read. The database is readable by you alone.
-- One thing changes on the way out. An `Accept-Encoding` offering br or zstd offers gzip and deflate
-  instead, so the answer can be read back (the Request view shows what the harness offered).
+- Two things may change on the way out. An `Accept-Encoding` offering br or zstd offers gzip and deflate
+  instead, so the answer can be read back (the Request view shows what the harness offered); and while
+  `capture.gzip_requests` is on, an uncompressed `POST` body over 4 KiB is sent with `Content-Encoding: gzip`
+  (retrying plain and disabling compression for that upstream if it rejects it).
 - Deleting an agent deletes its calls; the tab's trash button deletes them too.
 - **Compactions are kept.** Every call carries the conversation so far, so most of an old call is in the calls
   after it, until a compaction: from then on the calls carry a summary instead. So a compaction (the harness

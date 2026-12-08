@@ -155,7 +155,7 @@ TODO agent 自动运行。有三样要用你自己的 key，没有 key 时是关
   "completion": {"model": "", "base_url": "", "api_key": "", "effort": "none", "max_per_minute": 40, "next_edit": true},
   "lsp": {"enabled": true, "commands": {}, "python": {"typeCheckingMode": "standard"}},
   "terminal": {"enabled": true, "shell": ""},
-  "capture": {"enabled": true, "max_mb": 1024},
+  "capture": {"enabled": true, "max_mb": 1024, "gzip_requests": true},
   "ui": {"theme": "system", "auto_save": true, "completion": true}
 }
 ```
@@ -465,6 +465,7 @@ gpt-6-luna，一条建议要 2–3 秒，第一行约早半秒出现，按 Tab �
 |---|---|---|
 | `capture.enabled` | `true` | 让 agent 的模型调用经过 Atrium 的抓包代理并记录下来。对之后启动进程的 agent 生效：新建的，以及在 `sessions.idle_close_minutes` 之后或 Atrium 重启之后被唤醒的。关掉后不再记录，新的 agent 直接调用自己的 API。 |
 | `capture.max_mb` | `1024` | 记录下来的调用在 `~/.atrium/captures/captures.db` 里最多占多少（压缩后）；超出时先删最早的，删到 90%。压缩调用，以及每次压缩前 agent 的最后一次调用，单独保留：不计入这个上限，也不会被删（见[下文](#请求抓取)）。`0` = 不限。 |
+| `capture.gzip_requests` | `true` | 对超过 4 KiB 且尚未压缩的 `POST` 请求体在转发时自动启用 gzip 压缩（`Content-Encoding: gzip`），长上下文轮次（例如发送明文 JSON 的 Antigravity `localharness`）上行体积可缩小约 10 倍。若上游返回 `400`、`415` 或 `422`，代理会自动以明文重试一次，并在确认为不兼容后记住对该上游不再压缩。 |
 
 Atrium 在一个自己的回环端口上运行这个代理（只绑 `127.0.0.1`，不管 Atrium 自己在什么地址上服务），并把每个
 agent 的 base URL 指向它。代理把每个请求原样转发到 harness 本来要发往的地址（同样经过 `HTTPS_PROXY`），
@@ -479,8 +480,9 @@ agent 的 base URL 指向它。代理把每个请求原样转发到 harness 本�
   `token`、`secret`、`auth` 等）、`ANTHROPIC_CUSTOM_HEADERS`、Codex provider 的 `http_headers` /
   `env_http_headers` 或 Grok 模型的 `extra_headers` / `env_http_headers` 添加的头，以及 URL 里的 `key=`。请求体和响应体完整保留，里面有整段对话，包括 agent 读过的
   文件。数据库只有你自己能读。
-- 转发时只改一处：如果 `Accept-Encoding` 里提供了 br 或 zstd，会改成只提供 gzip 和 deflate，这样响应才能被解开
-  查看（Request 视图里能看到 harness 原本提供的值）。
+- 转发时可能改两处：如果 `Accept-Encoding` 里提供了 br 或 zstd，会改成只提供 gzip 和 deflate，这样响应才能被解开
+  查看（Request 视图里能看到 harness 原本提供的值）；开启 `capture.gzip_requests` 时，超过 4 KiB 的未压缩 `POST`
+  请求体会加上 `Content-Encoding: gzip` 发出（上游拒收时自动明文重试并记住该上游不再压缩）。
 - 删除 agent 时会一起删除它的调用记录；标签页上的垃圾桶按钮也能删除。
 - **压缩相关的调用会保留。**每次调用都带着到当时为止的整段对话，所以旧调用的内容大多也在后面的调用里；直到一次
   压缩：从那以后，调用里带的是总结。所以压缩调用（harness 让模型写这份总结的那次调用，里面是整段对话；标签页里

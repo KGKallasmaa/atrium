@@ -143,7 +143,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # (capture.py) and shown in the workspace's Requests tab. enabled reaches agents started afterwards;
     # max_mb: what is kept in $ATRIUM_HOME/captures, the oldest going first (0 = no limit), compactions and the
     # agent's last call before each aside: they hold the whole conversation a compaction replaced, and stay.
-    "capture": {"enabled": True, "max_mb": 1024},
+    # gzip_requests: gzip-compress uncompressed POST bodies over 4 KiB on the way out (falls back to plain
+    # per upstream if the upstream rejects it).
+    "capture": {"enabled": True, "max_mb": 1024, "gzip_requests": True},
     # auto_save: the Files editor saves a file a moment after you stop typing, and when you leave it (its toggle in the
     # editor's bar sets this). False: ⌘S or the Save button. completion: its inline completion on (`completion`; the
     # switch beside that one). steer: a message sent while the agent works goes into its turn, which reads it with its
